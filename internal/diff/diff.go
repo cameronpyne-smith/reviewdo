@@ -74,7 +74,7 @@ func Parse(data []byte) []*File {
 	var cur *File
 	var hunk *Hunk
 	oldNo, newNo := 0, 0
-	for _, raw := range strings.Split(string(data), "\n") {
+	for _, raw := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 		switch {
 		case strings.HasPrefix(raw, "diff --git "):
 			cur = &File{}

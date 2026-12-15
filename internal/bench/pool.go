@@ -91,7 +91,17 @@ func (g *Golden) Count(verdict string) int {
 	return n
 }
 
-type Dir struct{ Root string }
+type Dir struct {
+	Root string
+	Runs string
+}
+
+func (d Dir) RunsDir() string {
+	if d.Runs != "" {
+		return d.Runs
+	}
+	return filepath.Join(d.Root, "runs")
+}
 
 func (d Dir) path(kind, repo string, number int) string {
 	return filepath.Join(d.Root, kind, filepath.FromSlash(repo), fmt.Sprintf("%d.json", number))

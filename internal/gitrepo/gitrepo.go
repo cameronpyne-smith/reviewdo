@@ -333,6 +333,10 @@ func formatGrep(out, prefix string) string {
 	return b.String()
 }
 
+func (r *Repo) Diff(ctx context.Context) ([]byte, error) {
+	return r.run(ctx, "diff", "--no-color", "--no-ext-diff", "-M", r.base+"..."+r.head)
+}
+
 func Open(dir, head, base string) *Repo {
 	return &Repo{dir: dir, head: head, base: base}
 }

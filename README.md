@@ -76,7 +76,9 @@ answer into "no break found" on a function with a planted bug. The noise
 the bare question produces is what triage and verification remove. The
 whole-PR pass then runs with its usual share of `time_budget`, and
 verification of both passes' findings gets the rest; findings it has no
-time for are posted marked `[Unverified]`. It is off by default. When the repository has instruction files, a
+time for are posted marked `[Unverified]`. It is off by default.
+
+When the repository has instruction files, a
 separate pass with no tools checks every added line against them and
 reports each breach with the rule quoted; a quote that does not appear in
 the instructions is discarded. A triage pass drops findings that say nothing
@@ -157,6 +159,7 @@ reviewdo -config config.json review owner/repo#12        # dry run, prints the r
 reviewdo -config config.json review -post owner/repo#12  # post it
 reviewdo -config config.json review -model m -think false owner/repo#12
 reviewdo -config config.json facts [-units] owner/repo#12  # print the code-side checks for a PR, no model
+reviewdo units -dir checkout -base sha -head sha  # print each deep-pass call (system prompt, input, schema, units) as JSON lines, no model or config
 reviewdo -config config.json run                         # poll loop (default)
 ```
 
@@ -244,6 +247,7 @@ See `deploy/config.example.json`. Fields:
 | `review.units` | `false` | the deep pass over changed functions, run before the whole-PR pass |
 | `review.units_time` | `time_budget` | time budget for the deep pass, on top of `time_budget` |
 | `review.units_draws` | `1` | times the deep pass runs over the changed functions, regrouped each time; findings from different draws within 5 lines merge and carry how many draws found them. A list instead of a count sets each draw: `{"question": "contract", "inputs" or "exits", "temperature": 0.7, "model": "gemma4:31b", "think": false}`, each field optional; `model` runs that draw on another Ollama model, with `think` as for `ollama.think` |
+| `review.rules` | `true` | check added lines against the repository's instruction files |
 | `review.time_budget` | `5m` | target duration for one review; parts and verification are cut short to fit |
 | `review.timeout` | `3 × time_budget` | hard deadline, after which the review is abandoned |
 | `review.max_output_tokens` | `48000` | total output tokens per review before the final answer is forced |

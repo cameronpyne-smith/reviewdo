@@ -88,14 +88,16 @@ func fn(name, desc, params string) ollama.Tool {
 
 type Stats struct {
 	ollama.Usage
-	ToolCalls int
-	Rounds    int
+	ToolCalls  int
+	Rounds     int
+	TimeForced int
 }
 
 func (s *Stats) Merge(o Stats) {
 	s.Usage.Add(o.Usage)
 	s.ToolCalls += o.ToolCalls
 	s.Rounds += o.Rounds
+	s.TimeForced += o.TimeForced
 }
 
 type Limits struct {
@@ -198,6 +200,7 @@ func runLoop(ctx context.Context, llm *ollama.Client, repo Repo, messages []olla
 		}
 		if !lim.Deadline.IsZero() && time.Now().After(lim.Deadline) && !(len(msg.ToolCalls) == 0 && looksLikeJSON(msg.Content)) {
 			log.Info("time budget exhausted, forcing the final answer", "rounds", st.Rounds, "tool_calls", st.ToolCalls)
+			st.TimeForced++
 			return finalise(ctx, llm, messages, final, finalSchema, lim, &st)
 		}
 		var missing []string

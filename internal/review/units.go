@@ -540,6 +540,41 @@ func UnitInput(call []*unit) string {
 	return b.String()
 }
 
+type UnitRef struct {
+	Path    string `json:"path"`
+	Name    string `json:"name,omitempty"`
+	Start   int    `json:"start"`
+	End     int    `json:"end"`
+	Changed int    `json:"changed"`
+	Block   bool   `json:"block,omitempty"`
+}
+
+type UnitCall struct {
+	System string          `json:"system"`
+	User   string          `json:"user"`
+	Schema json.RawMessage `json:"schema"`
+	Units  []UnitRef       `json:"units"`
+}
+
+func callPrompt(spec DrawSpec, call []*unit) string {
+	if call[0].block {
+		return BlockPrompt
+	}
+	return spec.prompt()
+}
+
+func UnitCalls(units []*unit, spec DrawSpec) []UnitCall {
+	var out []UnitCall
+	for _, call := range PackUnits(units, unitCallBytes) {
+		c := UnitCall{System: callPrompt(spec, call), User: UnitInput(call), Schema: UnitSchema}
+		for _, u := range call {
+			c.Units = append(c.Units, UnitRef{Path: u.path, Name: u.name, Start: u.start, End: u.end, Changed: u.changed, Block: u.block})
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 func DescribeUnits(units []*unit, calls [][]*unit) string {
 	if len(units) == 0 {
 		return ""
@@ -606,6 +641,7 @@ type UnitOutcome struct {
 	Calls    int
 	Draws    int
 	Reviewed int
+	Skipped  int
 	Agreed   int
 	Comments []Comment
 	Stats    Stats
@@ -632,6 +668,7 @@ draws:
 		for i, call := range calls {
 			if ctx.Err() != nil || time.Now().After(deadline) {
 				log.Warn("no time left for the deep pass, skipping the remaining calls", "draw", d, "reviewed", i, "skipped", len(calls)-i)
+				oc.Skipped = len(calls) - i
 				break draws
 			}
 			var names []string
@@ -640,11 +677,7 @@ draws:
 			}
 			started := time.Now()
 			spec := draws[d-1]
-			prompt := spec.prompt()
-			if call[0].block {
-				prompt = BlockPrompt
-			}
-			comments, st, err := reviewUnitCall(ctx, spec.client(llm), prompt, call, log.With("units", i+1, "draw", d))
+			comments, st, err := reviewUnitCall(ctx, spec.client(llm), callPrompt(spec, call), call, log.With("units", i+1, "draw", d))
 			oc.Stats.Merge(st)
 			if d == 1 {
 				oc.Reviewed++
@@ -700,6 +733,7 @@ func mergeDraw(have []Comment, owner []int, more []Comment, call []*unit, index 
 			continue
 		}
 		m.Draws, m.FirstDraw = 1, draw
+		m.Source = "units"
 		have = append(have, m)
 		owner = append(owner, index[unitOf(call, m)])
 	}

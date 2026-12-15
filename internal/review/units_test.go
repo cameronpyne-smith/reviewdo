@@ -223,3 +223,30 @@ func TestUnitsSplitBlocksInWorkflowsTerraformAndNginx(t *testing.T) {
 		t.Errorf("blocks should pack apart from code: %v", calls)
 	}
 }
+
+func TestUnitCallsCarryWhatTheDeepPassSends(t *testing.T) {
+	repo := outlineRepo{treeRepo{"main.go": unitsFile, "infra/main.tf": "variable \"region\" {\n  default = \"eu\"\n}\n"}}
+	files := []*diff.File{
+		{Path: "main.go", Hunks: []diff.Hunk{{Lines: []diff.Line{{Kind: '+', Text: "\treturn fmt.Sprintf(\"%s!\", b)", NewNo: 13}}}}},
+		{Path: "infra/main.tf", Hunks: []diff.Hunk{{Lines: []diff.Line{{Kind: '+', Text: "  default = \"eu\"", NewNo: 2}}}}},
+	}
+	units := Units(context.Background(), repo, files, nil, nil)
+	calls := UnitCalls(units, DrawSpec{Question: "exits"})
+	if len(calls) != 2 {
+		t.Fatalf("want a code call and a block call, got %d", len(calls))
+	}
+	code, block := calls[0], calls[1]
+	if code.System != ExitsPrompt || block.System != BlockPrompt {
+		t.Errorf("wrong system prompts: %q / %q", code.System, block.System)
+	}
+	if code.User != UnitInput(units[:1]) || string(code.Schema) != string(UnitSchema) {
+		t.Errorf("call does not match the deep pass input:\n%s", code.User)
+	}
+	want := UnitRef{Path: "main.go", Name: "second", Start: 12, End: 15, Changed: 1}
+	if len(code.Units) != 1 || code.Units[0] != want {
+		t.Errorf("units = %+v, want %+v", code.Units, want)
+	}
+	if len(block.Units) != 1 || !block.Units[0].Block {
+		t.Errorf("block units = %+v", block.Units)
+	}
+}

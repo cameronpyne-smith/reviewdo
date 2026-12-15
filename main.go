@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,10 +15,12 @@ import (
 	"time"
 
 	"github.com/cameronpyne-smith/reviewdo/internal/config"
+	"github.com/cameronpyne-smith/reviewdo/internal/diff"
 	"github.com/cameronpyne-smith/reviewdo/internal/github"
 	"github.com/cameronpyne-smith/reviewdo/internal/gitrepo"
 	"github.com/cameronpyne-smith/reviewdo/internal/ollama"
 	"github.com/cameronpyne-smith/reviewdo/internal/poller"
+	"github.com/cameronpyne-smith/reviewdo/internal/review"
 	"github.com/cameronpyne-smith/reviewdo/internal/state"
 )
 
@@ -35,6 +38,8 @@ Commands:
   review -model m -think v owner/repo#N
                            review with a different model or thinking setting
   facts [-units] owner/repo#N  print the facts computed in code for a pull request, without the model
+  units -dir checkout -base sha -head sha [-question contract|inputs|exits]
+                           print each deep-pass call for a local checkout as a line of JSON, without the model
 `
 
 func main() {
@@ -78,6 +83,8 @@ func main() {
 		err = reviewOne(ctx, *cfgPath, args, log)
 	case "facts":
 		err = showFacts(ctx, *cfgPath, args, log)
+	case "units":
+		err = exportUnits(ctx, args)
 	case "bench":
 		err = benchCmd(ctx, *cfgPath, args, log)
 	default:
@@ -335,6 +342,37 @@ func showFacts(ctx context.Context, cfgPath string, args []string, log *slog.Log
 		return err
 	}
 	fmt.Print(out)
+	return nil
+}
+
+func exportUnits(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("units", flag.ExitOnError)
+	dir := fs.String("dir", "", "git checkout to read")
+	base := fs.String("base", "", "base commit")
+	head := fs.String("head", "", "head commit")
+	question := fs.String("question", "contract", "contract, inputs or exits")
+	fs.Parse(args)
+	if *dir == "" || *base == "" || *head == "" || fs.NArg() != 0 {
+		return errors.New("usage: reviewdo units -dir checkout -base sha -head sha [-question contract|inputs|exits]")
+	}
+	switch *question {
+	case "contract", "inputs", "exits":
+	default:
+		return fmt.Errorf("unknown question %q", *question)
+	}
+	repo := gitrepo.Open(*dir, *head, *base)
+	raw, err := repo.Diff(ctx)
+	if err != nil {
+		return fmt.Errorf("diff: %w", err)
+	}
+	units := review.Units(ctx, repo, diff.Parse(raw), config.DefaultIgnore, nil)
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	for _, c := range review.UnitCalls(units, review.DrawSpec{Question: *question}) {
+		if err := enc.Encode(c); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

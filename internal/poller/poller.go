@@ -39,6 +39,51 @@ type Poller struct {
 	lock     *turnLock
 	DryRun   bool
 	Units    []string
+	DeepOnly bool
+	DeepStop bool
+	PreDeep  *PreDeep
+}
+
+type PreDeep struct {
+	Comments []review.Comment
+}
+
+type Timing struct {
+	Units           time.Duration `json:"units"`
+	Whole           time.Duration `json:"whole"`
+	Rules           time.Duration `json:"rules"`
+	Triage          time.Duration `json:"triage"`
+	Verify          time.Duration `json:"verify"`
+	Synthesis       time.Duration `json:"synthesis"`
+	UnitsSkipped    int           `json:"units_calls_skipped"`
+	PartsSkipped    int           `json:"parts_skipped"`
+	PartsTimeForced int           `json:"parts_time_forced"`
+	Unverified      int           `json:"unverified"`
+	UnitsFound      int           `json:"units_found"`
+	UnitsAfterTri   int           `json:"units_after_triage"`
+	UnitsAfterVer   int           `json:"units_after_verify"`
+	TriageIn        int           `json:"triage_in"`
+	VerifyIn        int           `json:"verify_in"`
+	UnitsCount      int           `json:"units_total"`
+	UnitsCalls      int           `json:"units_calls"`
+}
+
+func (p *Poller) AcquireTurn() func() {
+	return p.lock.acquire()
+}
+
+func (t Timing) BudgetHit() bool {
+	return t.UnitsSkipped > 0 || t.PartsSkipped > 0 || t.PartsTimeForced > 0 || t.Unverified > 0
+}
+
+func countUnits(comments []review.Comment) int {
+	n := 0
+	for _, c := range comments {
+		if c.Source == "units" {
+			n++
+		}
+	}
+	return n
 }
 
 var trustedAssociations = map[string]bool{"OWNER": true, "MEMBER": true, "COLLABORATOR": true}
@@ -330,6 +375,8 @@ type Outcome struct {
 	Took     time.Duration
 	Empty    bool
 	DiffOnly bool
+	Timing   Timing
+	Deep     []review.Comment
 }
 
 func (p *Poller) Review(ctx context.Context, repoCfg config.Repo, pull *github.Pull, previousSHA string) error {
@@ -558,7 +605,8 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 	start := time.Now()
 	budget := p.cfg.Review.TimeBudget.Duration
 	reserve := budget * 2 / 5
-	deep := repo != nil && (len(p.Units) > 0 || p.cfg.Review.Units != nil && *p.cfg.Review.Units)
+	deep := repo != nil && p.PreDeep == nil && (len(p.Units) > 0 || p.cfg.Review.Units != nil && *p.cfg.Review.Units)
+	var tm Timing
 	hard := start.Add(p.cfg.Review.Timeout.Duration)
 	if d, ok := ctx.Deadline(); ok && d.Before(hard) {
 		hard = d
@@ -578,16 +626,30 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 			}
 			draws = append(draws, spec)
 		}
-		oc := review.ReviewUnits(ctx, p.llm, units, draws, deadline, log)
-		total.Merge(oc.Stats)
-		deepComments = oc.Comments
-		log.Info("deep pass", "units", oc.Units, "calls", oc.Calls, "draws", oc.Draws, "reviewed", oc.Reviewed, "findings", len(oc.Comments), "agreed", oc.Agreed, "took", time.Since(start).Round(time.Second))
+		tm.UnitsCount = len(units)
+		if len(units) > 0 {
+			oc := review.ReviewUnits(ollama.WithPass(ctx, "units"), p.llm, units, draws, deadline, log)
+			total.Merge(oc.Stats)
+			deepComments = append(deepComments, oc.Comments...)
+			tm.UnitsSkipped += oc.Skipped
+			tm.UnitsCalls = oc.Calls
+			log.Info("deep pass", "units", oc.Units, "calls", oc.Calls, "draws", oc.Draws, "reviewed", oc.Reviewed, "findings", len(oc.Comments), "agreed", oc.Agreed, "took", time.Since(start).Round(time.Second))
+		}
+	}
+	if p.PreDeep != nil {
+		deepComments = append(deepComments, p.PreDeep.Comments...)
+	}
+	tm.Units = time.Since(start)
+	tm.UnitsFound = countUnits(deepComments)
+	if p.DeepStop {
+		return &Outcome{Files: files, Scope: scope, Stats: total, Took: time.Since(start), Timing: tm, Deep: deepComments}, nil
 	}
 	finderStart := time.Now()
 	finder := budget - reserve
 	perPart := finder / time.Duration(len(groups))
 	skipped := 0
-	wholePass := len(p.Units) == 0
+	wholePass := len(p.Units) == 0 && !p.DeepOnly
+	wctx := ollama.WithPass(ctx, "whole")
 	for i, group := range groups {
 		if !wholePass {
 			break
@@ -639,10 +701,10 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 		var res *review.Result
 		var st review.Stats
 		if repo != nil {
-			res, st, err = review.RunAgent(ctx, p.llm, repo, review.SystemPrompt, prompt.Text, lim, log.With("part", i+1))
+			res, st, err = review.RunAgent(wctx, p.llm, repo, review.SystemPrompt, prompt.Text, lim, log.With("part", i+1))
 		} else {
 			var raw json.RawMessage
-			raw, st, err = review.RunSingle(ctx, p.llm, review.SystemPrompt, prompt.Text, review.Schema)
+			raw, st, err = review.RunSingle(wctx, p.llm, review.SystemPrompt, prompt.Text, review.Schema)
 			if err == nil {
 				res, err = review.ParseResult(raw)
 			}
@@ -659,7 +721,12 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 	if len(parts) == 0 && wholePass {
 		return nil, errors.New("every part of the review failed")
 	}
+	tm.Whole = time.Since(finderStart)
+	tm.PartsSkipped = skipped
 	res := review.Merge(parts)
+	for i := range res.Comments {
+		res.Comments[i].Source = "whole"
+	}
 	res.SkippedParts = skipped
 	var rejected []review.Comment
 	adjusted := false
@@ -670,12 +737,13 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 		log.Info("deep pass findings merged", "findings", len(deepComments), "added", added)
 	}
 
-	if repo != nil && time.Now().Before(hard.Add(-reserve/2)) {
+	stageStart := time.Now()
+	if repo != nil && (p.cfg.Review.Rules == nil || *p.cfg.Review.Rules) && time.Now().Before(hard.Add(-reserve/2)) {
 		docs := repoInstructions
 		if strings.TrimSpace(repoCfg.Instructions) != "" {
 			docs = append([]review.Instruction{{Source: "review guidance for this repository", Text: repoCfg.Instructions}}, docs...)
 		}
-		violations, st, err := review.Rules(ctx, p.llm, docs, promptFiles, p.cfg.Review.Ignore)
+		violations, st, err := review.Rules(ollama.WithPass(ctx, "rules"), p.llm, docs, promptFiles, p.cfg.Review.Ignore)
 		total.Merge(st)
 		if err != nil {
 			log.Warn("rule check failed", "err", err)
@@ -687,6 +755,13 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 		}
 	}
 
+	for i := range res.Comments {
+		if res.Comments[i].Source == "" {
+			res.Comments[i].Source = "rules"
+		}
+	}
+	tm.Rules = time.Since(stageStart)
+
 	if len(res.Comments) > 0 {
 		var reader review.Repo
 		if repo != nil {
@@ -697,8 +772,10 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 		rejected = append(rejected, dropped...)
 	}
 
+	stageStart = time.Now()
+	tm.TriageIn = len(res.Comments)
 	if p.cfg.Review.Triage != nil && *p.cfg.Review.Triage && len(res.Comments) > 0 {
-		t, st, err := review.Triage(ctx, p.llm, header, res.Comments)
+		t, st, err := review.Triage(ollama.WithPass(ctx, "triage"), p.llm, header, res.Comments)
 		total.Merge(st)
 		if err != nil {
 			log.Warn("triage failed, keeping all findings", "err", err)
@@ -711,6 +788,11 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 		rejected = append(rejected, t.Dropped...)
 	}
 
+	tm.Triage = time.Since(stageStart)
+	tm.UnitsAfterTri = countUnits(res.Comments)
+	stageStart = time.Now()
+	tm.VerifyIn = len(res.Comments)
+	vctx := ollama.WithPass(ctx, "verify")
 	if repo != nil && p.cfg.Review.Verify != nil && *p.cfg.Review.Verify {
 		fileDiffs := map[string]string{}
 		for _, f := range files {
@@ -736,7 +818,7 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 				unverified++
 				continue
 			}
-			v, st, err := review.VerifyFinding(ctx, p.llm, repo, header+"\n"+dependencies, c, fileDiffs[c.Path], review.Limits{MaxToolCalls: 12, MaxOutput: p.cfg.Review.MaxOutput / 2, MaxContext: maxContext, Deadline: verifyDeadline, Changed: changed}, log.With("verify", c.Path))
+			v, st, err := review.VerifyFinding(vctx, p.llm, repo, header+"\n"+dependencies, c, fileDiffs[c.Path], review.Limits{MaxToolCalls: 12, MaxOutput: p.cfg.Review.MaxOutput / 2, MaxContext: maxContext, Deadline: verifyDeadline, Changed: changed}, log.With("verify", c.Path))
 			total.Merge(st)
 			if err != nil {
 				log.Warn("verification failed, keeping finding", "path", c.Path, "line", c.Line, "err", err)
@@ -763,8 +845,12 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 		}
 	}
 
-	if len(parts) > 1 || len(rejected) > 0 || adjusted {
-		raw, st, err := review.RunSingle(ctx, p.llm, review.SynthesisPrompt, review.SynthesisInput(header, parts, res.Comments, rejected), review.SynthesisSchema)
+	tm.Verify = time.Since(stageStart)
+	tm.Unverified = res.Unverified
+	tm.UnitsAfterVer = countUnits(res.Comments)
+	stageStart = time.Now()
+	if (len(parts) > 1 || len(rejected) > 0 || adjusted) && !p.DeepOnly {
+		raw, st, err := review.RunSingle(ollama.WithPass(ctx, "synthesis"), p.llm, review.SynthesisPrompt, review.SynthesisInput(header, parts, res.Comments, rejected), review.SynthesisSchema)
 		total.Merge(st)
 		if err != nil {
 			return nil, err
@@ -781,7 +867,9 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 	log.Info("review complete", "model", p.llm.Model(), "parts", len(parts), "findings", len(res.Comments), "rounds", total.Rounds, "tool_calls", total.ToolCalls, "context_tokens", total.PromptTokens, "output_tokens", total.OutputTokens, "model_time", total.Duration.Round(time.Second), "took", time.Since(start).Round(time.Second))
 
 	out := review.Render(res, files, scope, p.cfg.Review.MaxComments, p.botSlug, p.cfg.Label)
-	return &Outcome{Result: res, Output: out, Files: files, Scope: scope, Rejected: rejected, Stats: total, Parts: len(parts), Took: time.Since(start), DiffOnly: repo == nil}, nil
+	tm.Synthesis = time.Since(stageStart)
+	tm.PartsTimeForced = total.TimeForced
+	return &Outcome{Result: res, Output: out, Files: files, Scope: scope, Rejected: rejected, Stats: total, Parts: len(parts), Took: time.Since(start), DiffOnly: repo == nil, Timing: tm}, nil
 }
 
 func (p *Poller) incrementalDiff(ctx context.Context, repo, from, to string) []*diff.File {

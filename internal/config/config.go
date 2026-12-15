@@ -158,6 +158,7 @@ type Review struct {
 	PartTime     Duration `json:"part_time"`
 	Triage       *bool    `json:"triage"`
 	Verify       *bool    `json:"verify"`
+	Rules        *bool    `json:"rules"`
 	Units        *bool    `json:"units"`
 	UnitsTime    Duration `json:"units_time"`
 	UnitsDraws   Draws    `json:"units_draws"`
@@ -406,5 +407,18 @@ func (d *Draws) UnmarshalJSON(b []byte) error {
 		return fmt.Errorf("units_draws must be a count or a list of draws: %w", err)
 	}
 	*d = list
+	return nil
+}
+
+func (c *Config) ApplyReviewOverlay(path string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c.Review); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
 	return nil
 }

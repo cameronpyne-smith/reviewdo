@@ -26,6 +26,7 @@ Commands:
   propose [-since d] [-n 10] [-include owner/repo#N,...] [-write]
                                    propose a smoke set from the labelled pool
   run -label l [-set smoke.json] [-only owner/repo#N] [-units path:line,...] [-budget d] [-model m] [-think v]
+      [-overlay review.json] [-deep-only] [-phase units|rest] [-units-from l] [-no-score]
                                    review every PR in the set at the commit Copilot reviewed
   score -label l                   score a run against the golden files
   verify -from l1,l2 -label l [-sample 40] [-seed 1] [-prompt file] [-only owner/repo#N] [-list]
@@ -38,13 +39,14 @@ Commands:
 func benchCmd(ctx context.Context, cfgPath string, args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("bench", flag.ExitOnError)
 	dirFlag := fs.String("dir", "bench", "benchmark data directory")
+	runsFlag := fs.String("runs", "", "directory for run results (default <dir>/runs)")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, benchUsage) }
 	fs.Parse(args)
 	if fs.NArg() == 0 {
 		fs.Usage()
 		return errors.New("bench: command required")
 	}
-	dir := bench.Dir{Root: *dirFlag}
+	dir := bench.Dir{Root: *dirFlag, Runs: *runsFlag}
 	sub, rest := fs.Arg(0), fs.Args()[1:]
 	switch sub {
 	case "mine":
@@ -231,6 +233,11 @@ func benchRun(ctx context.Context, cfgPath string, dir bench.Dir, args []string,
 	only := fs.String("only", "", "only this PR (owner/repo#N)")
 	budget := fs.Duration("budget", 0, "override review.time_budget")
 	units := fs.String("units", "", "deep pass only, on the functions containing these path:line entries")
+	overlay := fs.String("overlay", "", "JSON file of review settings applied over the configuration")
+	deepOnly := fs.Bool("deep-only", false, "deep pass on every unit, without the whole-PR pass or the synthesis")
+	phase := fs.String("phase", "", "units: stop after the units pass and save its findings; rest: skip it and use -units-from")
+	unitsFrom := fs.String("units-from", "", "label of a -phase units run to take the units findings from")
+	noScore := fs.Bool("no-score", false, "do not score the run")
 	model, think := llmFlags(fs)
 	fs.Parse(args)
 	if *label == "" {
@@ -240,9 +247,23 @@ func benchRun(ctx context.Context, cfgPath string, dir bench.Dir, args []string,
 	if err != nil {
 		return err
 	}
+	if *phase != "" && *phase != "units" && *phase != "rest" {
+		return fmt.Errorf("bench run: -phase must be units or rest, not %q", *phase)
+	}
+	if *phase == "rest" && *unitsFrom == "" {
+		return errors.New("bench run: -phase rest needs -units-from")
+	}
+	if *overlay != "" {
+		if err := a.cfg.ApplyReviewOverlay(*overlay); err != nil {
+			return err
+		}
+	}
 	llm := withOverrides(a, *model, *think)
-	if err := bench.Run(ctx, a.cfg, a.gh, llm, dir, a.slug, bench.RunOptions{Set: *set, Label: *label, Only: *only, Units: splitList(*units), Budget: *budget}, log); err != nil {
+	if err := bench.Run(ctx, a.cfg, a.gh, llm, dir, a.slug, bench.RunOptions{Set: *set, Label: *label, Only: *only, Units: splitList(*units), Budget: *budget, DeepOnly: *deepOnly, Phase: *phase, UnitsFrom: *unitsFrom}, log); err != nil {
 		return err
+	}
+	if *noScore || *phase == "units" {
+		return nil
 	}
 	sc, err := bench.ScoreRun(ctx, llm, dir, *label, log)
 	if err != nil {

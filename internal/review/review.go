@@ -219,10 +219,11 @@ type Comment struct {
 	Severity string `json:"severity"`
 	Body     string `json:"body"`
 
-	Unverified bool `json:"-"`
-	Draws      int  `json:"-"`
-	OfDraws    int  `json:"-"`
-	FirstDraw  int  `json:"-"`
+	Unverified bool   `json:"-"`
+	Source     string `json:"-"`
+	Draws      int    `json:"-"`
+	OfDraws    int    `json:"-"`
+	FirstDraw  int    `json:"-"`
 }
 
 type FileSummary struct {
