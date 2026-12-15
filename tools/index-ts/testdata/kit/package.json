@@ -1,0 +1,10 @@
+{
+  "name": "kit-fixture",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@sveltejs/kit": "2.0.0",
+    "svelte": "5.0.0"
+  }
+}

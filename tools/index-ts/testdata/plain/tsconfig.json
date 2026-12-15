@@ -1,0 +1,10 @@
+{
+  // comments and trailing commas are allowed here
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+  },
+  "include": ["src/**/*.ts"],
+}

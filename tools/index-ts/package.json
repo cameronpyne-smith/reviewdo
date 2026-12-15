@@ -1,0 +1,17 @@
+{
+  "name": "index-ts",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "TypeScript, JavaScript and Svelte indexer for reviewdo chains",
+  "scripts": {
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
+    "@scip-code/scip": "0.10.0",
+    "@sourcegraph/scip-typescript": "0.6.2",
+    "svelte": "5.61.1",
+    "typescript": "6.0.3"
+  }
+}
