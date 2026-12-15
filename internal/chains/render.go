@@ -6,7 +6,10 @@ import (
 	"strings"
 )
 
-const maxNamed = 30
+const (
+	maxNamed      = 30
+	excerptMargin = 12
+)
 
 func header(path, name string, start, end int, note string) string {
 	var b strings.Builder
@@ -57,6 +60,12 @@ func (b *builder) symbolText(id int, role, note string) string {
 		text += "      ...\n"
 	}
 	return text
+}
+
+type pending struct {
+	name  string
+	entry string
+	seam  Seam
 }
 
 type contract struct {
@@ -114,6 +123,24 @@ func (b *builder) contracts(shown []int, in map[int]bool, whole map[int]bool) []
 	return out
 }
 
+func (b *builder) touched(path string, start, end int) bool {
+	for n := start; n <= end; n++ {
+		if b.added[path][n] || len(b.removed[path][n]) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *builder) memberChanged(id int) bool {
+	for _, c := range b.g.children[id] {
+		if b.isChanged(c) || b.memberChanged(c) {
+			return true
+		}
+	}
+	return false
+}
+
 func names(list []string) string {
 	if len(list) > maxNamed {
 		return strings.Join(list[:maxNamed], ", ") + fmt.Sprintf(" and %d more", len(list)-maxNamed)
@@ -130,7 +157,7 @@ func (b *builder) unit(role string, changed []int, whole, shared map[int]bool) U
 		in[id] = true
 		refs += s.Refs
 		unresolved += s.Unresolved
-		u.Symbols = append(u.Symbols, SymbolRef{Path: s.Path, Name: s.Name, Start: s.Start, End: s.End, Changed: kind == SymChanged, Role: kind})
+		u.Symbols = append(u.Symbols, SymbolRef{Path: s.Path, Name: s.Name, Start: s.Start, End: s.End, Changed: kind == SymChanged || kind == SymSibling, Role: kind})
 	}
 	var core strings.Builder
 	core.WriteString("## Changed code\n\n")
@@ -167,6 +194,11 @@ func (b *builder) unit(role string, changed []int, whole, shared map[int]bool) U
 	shown := append(append([]int(nil), changed...), bridges...)
 	var used strings.Builder
 	var unnamed []string
+	var later []pending
+	named := map[string]bool{}
+	for _, id := range shown {
+		named[b.g.Syms[id].Name] = true
+	}
 	budget := b.o.Cap / 5
 	for _, c := range b.contracts(shown, in, whole) {
 		s := b.g.Syms[c.id]
@@ -179,6 +211,8 @@ func (b *builder) unit(role string, changed []int, whole, shared map[int]bool) U
 		case s.Abstract:
 			kind = SeamInterface
 			note = "interface, not changed"
+		case b.memberChanged(c.id):
+			note = "declaration not changed"
 		}
 		text := s.Contract
 		if text == "" {
@@ -186,17 +220,39 @@ func (b *builder) unit(role string, changed []int, whole, shared map[int]bool) U
 		}
 		entry := header(s.Path, s.Name, s.Start, s.End, note) + strings.TrimRight(text, "\n") + "\n\n"
 		if b.o.Cap > 0 && !c.forced && used.Len()+len(entry) > budget {
-			unnamed = append(unnamed, s.Name)
+			later = append(later, pending{name: s.Name, entry: entry, seam: Seam{Path: s.Path, Name: s.Name, Line: s.Start, Kind: kind}})
 			continue
 		}
 		used.WriteString(entry)
+		named[s.Name] = true
 		u.Seams = append(u.Seams, Seam{Path: s.Path, Name: s.Name, Line: s.Start, Kind: kind, Forced: c.forced})
+	}
+
+	room := b.o.Cap - core.Len() - used.Len()
+	var beside strings.Builder
+	if b.o.Siblings {
+		for _, id := range changed {
+			if b.g.Syms[id].Kind != KindField {
+				continue
+			}
+			for _, e := range b.g.in[id] {
+				if in[e.From] || !b.isChanged(e.From) {
+					continue
+				}
+				text := b.symbolText(e.From, SymSibling, fmt.Sprintf("changed, also uses %s at line %d", b.g.Syms[id].Name, e.Line)) + "\n"
+				if b.o.Cap > 0 && len(text) > room {
+					continue
+				}
+				room -= len(text)
+				show(e.From, SymSibling)
+				beside.WriteString(text)
+			}
+		}
 	}
 
 	var above strings.Builder
 	var omitted []string
 	if b.o.Callers > 0 {
-		room := b.o.Cap - core.Len() - used.Len()
 		level := changed
 		for depth := 1; depth <= b.o.Callers; depth++ {
 			var lists [][]caller
@@ -220,8 +276,17 @@ func (b *builder) unit(role string, changed []int, whole, shared map[int]bool) U
 					}
 					s := b.g.Syms[c.id]
 					of := b.g.Syms[c.of]
-					text := b.symbolText(c.id, SymCaller, fmt.Sprintf("not changed, uses %s at line %d", of.Name, c.line)) + "\n"
-					if round >= b.o.CallerLimit && b.o.CallerLimit > 0 || b.o.Cap > 0 && len(text) > room {
+					note := fmt.Sprintf("uses %s at line %d", of.Name, c.line)
+					if !b.touched(s.Path, s.Start, b.g.headEnd(c.id)) {
+						note = "not changed, " + note
+					}
+					text := b.symbolText(c.id, SymCaller, note) + "\n"
+					limited := round >= b.o.CallerLimit && b.o.CallerLimit > 0
+					if !limited && b.o.Cap > 0 && len(text) > room {
+						from, to := max(s.Start, c.line-excerptMargin), min(s.End, c.line+excerptMargin)
+						text = header(s.Path, s.Name, s.Start, s.End, note+"; only lines "+fmt.Sprintf("%d-%d", from, to)+" shown") + b.render(s.Path, from, to) + "\n"
+					}
+					if limited || b.o.Cap > 0 && len(text) > room {
 						if depth == 1 {
 							omitted = append(omitted, s.Name)
 							u.Seams = append(u.Seams, Seam{Path: s.Path, Name: s.Name, Line: c.line, Kind: SeamCaller})
@@ -241,8 +306,27 @@ func (b *builder) unit(role string, changed []int, whole, shared map[int]bool) U
 		}
 	}
 
+	for _, p := range later {
+		if len(p.entry) <= room {
+			room -= len(p.entry)
+			used.WriteString(p.entry)
+			u.Seams = append(u.Seams, p.seam)
+			named[p.name] = true
+		}
+	}
+	for _, p := range later {
+		if !named[p.name] {
+			named[p.name] = true
+			unnamed = append(unnamed, p.name)
+		}
+	}
+
 	var text strings.Builder
 	text.WriteString(core.String())
+	if beside.Len() > 0 {
+		text.WriteString("## Other changed code that uses the same changed data\n\n")
+		text.WriteString(beside.String())
+	}
 	if above.Len() > 0 || len(omitted) > 0 {
 		text.WriteString("## Unchanged code that uses the changed code\n\n")
 		text.WriteString(above.String())

@@ -521,11 +521,49 @@ func PlainUnits(ctx context.Context, repo Repo, files []*diff.File, ignore []str
 		if f.Binary || f.Deleted || diff.Ignored(f.Path, ignore) {
 			continue
 		}
-		for _, u := range fileUnits(ctx, repo, f) {
-			out = append(out, PlainUnit{Path: u.path, Name: u.name, Start: u.start, End: u.end, Changed: u.changed, Text: u.text})
+		units := fileUnits(ctx, repo, f)
+		if len(units) == 0 {
+			continue
+		}
+		text, err := repo.ReadFile(ctx, f.Path)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(text, "\n")
+		c := changesOf(f)
+		for _, u := range units {
+			out = append(out, PlainUnit{Path: u.path, Name: u.name, Start: u.start, End: u.end, Changed: u.changed, Text: markedText(lines, c, u.start, u.end)})
 		}
 	}
 	return out
+}
+
+func markedText(lines []string, c fileChanges, start, end int) string {
+	spans := []Span{{start, end}}
+	var b strings.Builder
+	if end-start+1 > maxUnitLines {
+		fmt.Fprintf(&b, "(%d lines; only the changed regions are shown)\n", end-start+1)
+		spans = windows(c, start, end)
+		if len(spans) == 0 || spans[0].Start > start {
+			spans = append([]Span{{start, start}}, spans...)
+		}
+	}
+	for i, s := range spans {
+		if i > 0 {
+			b.WriteString("      ...\n")
+		}
+		for n := s.Start; n <= s.End && n <= len(lines); n++ {
+			for _, t := range c.removed[n] {
+				fmt.Fprintf(&b, "      - %s\n", t)
+			}
+			mark := ' '
+			if c.added[n] {
+				mark = '+'
+			}
+			fmt.Fprintf(&b, "%5d %c %s\n", n, mark, lines[n-1])
+		}
+	}
+	return b.String()
 }
 
 func TestPath(p string) bool {

@@ -288,3 +288,52 @@ func TestTestsAndUnindexedFilesAreLeftForThePlainCut(t *testing.T) {
 		t.Fatalf("rest: %v", rest)
 	}
 }
+
+func TestChangedTypeHeaderTravelsWithItsChangedMembers(t *testing.T) {
+	f := newFixture()
+	f.sym("store.cs", "Store", KindType, 2, "")
+	f.sym("store.cs", "Store.Save", KindFunction, 3, "Store")
+	f.sym("store.cs", "Store.Load", KindFunction, 3, "Store")
+	f.sym("use.cs", "Use", KindFunction, 3, "")
+	f.edge("Use", "Store", "uses")
+	files := f.change("Store.Save", "Store.Load")
+	raw := "diff --git a/store.cs b/store.cs\n--- a/store.cs\n+++ b/store.cs\n@@ -1,1 +1,2 @@\n Store line 1\n+Store line 2\n"
+	files[0].Hunks = append(diff.Parse([]byte(raw))[0].Hunks, files[0].Hunks...)
+	check(t, f.build(DefaultOptions(), files),
+		"chain/entry changed:Store.Save changed:Store",
+		"chain/entry changed:Store.Load changed:Store",
+		"chain/users changed:Store caller:Use")
+}
+
+func TestCallerTooLargeForTheUnitIsShownAroundTheCall(t *testing.T) {
+	f := newFixture()
+	f.sym("a.ts", "small", KindFunction, 3, "")
+	f.sym("b.ts", "huge", KindFunction, 200, "")
+	f.edge("huge", "small", "calls")
+	f.index.Edges[0].Line = 100
+	o := DefaultOptions()
+	o.Cap = 2000
+	u := f.build(o, f.change("small"))[0]
+	check(t, []Unit{u}, "chain/entry changed:small caller:huge")
+	if !strings.Contains(u.Text, "only lines 88-112 shown") || strings.Contains(u.Text, "huge line 87\n") || !strings.Contains(u.Text, "  112   huge line 112\n") || u.Bytes > o.Cap {
+		t.Fatalf("text:\n%s", u.Text)
+	}
+}
+
+func TestSiblingsShowOtherChangedUsersOfAChangedField(t *testing.T) {
+	f := newFixture()
+	f.sym("doc.cs", "Doc.Strip", KindFunction, 3, "")
+	f.sym("doc.cs", "Doc.KeyHash", KindField, 1, "")
+	f.sym("doc.cs", "Doc.HasKey", KindField, 1, "")
+	f.edge("Doc.Strip", "Doc.KeyHash", "writes")
+	f.edge("Doc.HasKey", "Doc.KeyHash", "reads")
+	files := f.change("Doc.Strip", "Doc.KeyHash", "Doc.HasKey")
+	check(t, f.build(DefaultOptions(), files),
+		"chain/entry changed:Doc.Strip changed:Doc.KeyHash",
+		"chain/entry changed:Doc.HasKey changed:Doc.KeyHash")
+	o := DefaultOptions()
+	o.Siblings = true
+	check(t, f.build(o, files),
+		"chain/entry changed:Doc.Strip changed:Doc.KeyHash sibling:Doc.HasKey",
+		"chain/entry changed:Doc.HasKey changed:Doc.KeyHash sibling:Doc.Strip")
+}

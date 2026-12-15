@@ -18,6 +18,7 @@ const (
 	SymChanged = "changed"
 	SymCaller  = "caller"
 	SymBridge  = "bridge"
+	SymSibling = "sibling"
 
 	SeamInterface = "interface"
 	SeamContract  = "contract"
@@ -32,6 +33,7 @@ type Options struct {
 	Callers     int
 	CallerLimit int
 	Bridge      bool
+	Siblings    bool
 }
 
 func DefaultOptions() Options {
@@ -193,6 +195,9 @@ func (b *builder) bridgeable(id int) bool {
 
 func (b *builder) linked(a int) []int {
 	set := map[int]bool{}
+	if p := b.g.parent[a]; p >= 0 && b.isChanged(p) {
+		set[p] = true
+	}
 	for _, e := range b.g.out[a] {
 		for _, t := range b.targets(e.To) {
 			if t != a && b.isChanged(t) {
@@ -312,14 +317,14 @@ func (b *builder) callers(id int) []caller {
 	s := b.g.Syms[id]
 	seen := map[int]bool{id: true}
 	var out []caller
-	add := func(es []Edge, only string) {
+	add := func(of int, es []Edge, only string) {
 		for _, e := range es {
 			f := b.g.Syms[e.From]
 			if seen[e.From] || only != "" && e.Kind != only || b.isChanged(e.From) || f.Kind == KindStyle || b.isTest(f.Path) {
 				continue
 			}
 			seen[e.From] = true
-			out = append(out, caller{id: e.From, of: id, line: e.Line})
+			out = append(out, caller{id: e.From, of: of, line: e.Line})
 		}
 	}
 	only := ""
@@ -327,11 +332,11 @@ func (b *builder) callers(id int) []caller {
 		only = EdgeSwitches
 	}
 	for _, t := range append([]int{id}, b.g.closure(id, b.g.fulfils)...) {
-		add(b.g.in[t], only)
+		add(id, b.g.in[t], only)
 	}
 	direct := len(out)
 	if p := b.g.parent[id]; p >= 0 && b.g.Syms[p].Kind == KindComponent {
-		add(b.g.in[p], EdgeConstructs)
+		add(p, b.g.in[p], EdgeConstructs)
 	}
 	for _, part := range [][]caller{out[:direct], out[direct:]} {
 		sort.SliceStable(part, func(i, j int) bool { return b.g.less(part[i].id, part[j].id) })
