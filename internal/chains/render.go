@@ -283,7 +283,7 @@ func (b *builder) unit(role string, changed []int, whole, shared map[int]bool) U
 					}
 					text := b.symbolText(c.id, SymCaller, note) + "\n"
 					limited := round >= b.o.CallerLimit && b.o.CallerLimit > 0
-					if !limited && b.o.Cap > 0 && len(text) > room {
+					if !limited && (b.o.Cap > 0 && len(text) > room || c.line > b.g.headEnd(c.id)) {
 						from, to := max(s.Start, c.line-excerptMargin), min(s.End, c.line+excerptMargin)
 						text = header(s.Path, s.Name, s.Start, s.End, note+"; only lines "+fmt.Sprintf("%d-%d", from, to)+" shown") + b.render(s.Path, from, to) + "\n"
 					}
@@ -329,7 +329,7 @@ func (b *builder) unit(role string, changed []int, whole, shared map[int]bool) U
 		text.WriteString(beside.String())
 	}
 	if above.Len() > 0 || len(omitted) > 0 {
-		text.WriteString("## Unchanged code that uses the changed code\n\n")
+		text.WriteString("## Code outside the chain that uses the changed code\n\n")
 		text.WriteString(above.String())
 		if len(omitted) > 0 {
 			sort.Strings(omitted)

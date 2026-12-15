@@ -259,7 +259,7 @@ func TestTextShowsDiffCallersAndContracts(t *testing.T) {
 	for _, want := range []string{
 		"## Changed code\n\n### formatDate in dates.ts lines 1-4\n    1   formatDate line 1\n",
 		"    4 + formatDate line 4\n",
-		"## Unchanged code that uses the changed code\n\n### showHoliday in holiday.ts lines 1-4 (not changed, uses formatDate at line 1)\n",
+		"## Code outside the chain that uses the changed code\n\n### showHoliday in holiday.ts lines 1-4 (not changed, uses formatDate at line 1)\n",
 		"## Signatures of code the changed code uses\n\n### pad in util.ts lines 1-2 (not changed)\ncontract of pad\n",
 	} {
 		if !strings.Contains(u.Text, want) {
