@@ -151,14 +151,24 @@ func (x Indexer) run(ctx context.Context, l *language, src, out string) error {
 		if v := x.Images[l.name]; v != "" {
 			image = v
 		}
-		args := []string{"run", "--rm", "--network", "none", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		args := []string{"run", "--rm", "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 			"-e", "HOME=/tmp", "-e", "DOTNET_CLI_HOME=/tmp", "-e", "DOTNET_NOLOGO=1", "-e", "DOTNET_CLI_TELEMETRY_OPTOUT=1",
 			"-v", src + ":/src", "-v", outDir + ":/out", "-v", tool + ":/tool:ro"}
+		if !remapped(ctx) {
+			args = append(args, "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()))
+		}
 		for i, p := range packages {
 			if l.name == "csharp" {
 				args = append(args, "-v", p+":/packages/"+strconv.Itoa(i)+":ro")
 			}
 		}
+		if err := open(src); err != nil {
+			return err
+		}
+		if err := os.Chmod(outDir, 0o777); err != nil {
+			return err
+		}
+		cmd = append([]string{"sh", "-c", `umask 000 && exec "$@"`, "sh"}, cmd...)
 		cmd = append(append(args, image), cmd...)
 		cmd = append([]string{"docker"}, cmd...)
 	}
@@ -176,6 +186,23 @@ func (x Indexer) run(ctx context.Context, l *language, src, out string) error {
 		return fmt.Errorf("%s: %w: %s", cmd[0], err, tail)
 	}
 	return os.Rename(filepath.Join(outDir, "index.json"), out)
+}
+
+func remapped(ctx context.Context) bool {
+	out, err := exec.CommandContext(ctx, "docker", "info", "-f", "{{.SecurityOptions}}").Output()
+	return err == nil && (strings.Contains(string(out), "name=userns") || strings.Contains(string(out), "name=rootless"))
+}
+
+func open(dir string) error {
+	return filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return os.Chmod(p, 0o777)
+		}
+		return os.Chmod(p, 0o666)
+	})
 }
 
 func extract(ctx context.Context, dir, ref, dst string) error {
