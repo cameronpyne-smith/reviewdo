@@ -9,6 +9,7 @@ import (
 const (
 	maxNamed      = 30
 	excerptMargin = 12
+	listRoom      = 800
 )
 
 func header(path, name string, start, end int, note string) string {
@@ -228,7 +229,7 @@ func (b *builder) unit(role string, changed []int, whole, shared map[int]bool) U
 		u.Seams = append(u.Seams, Seam{Path: s.Path, Name: s.Name, Line: s.Start, Kind: kind, Forced: c.forced})
 	}
 
-	room := b.o.Cap - core.Len() - used.Len()
+	room := b.o.Cap - core.Len() - used.Len() - listRoom
 	var beside strings.Builder
 	if b.o.Siblings {
 		for _, id := range changed {
