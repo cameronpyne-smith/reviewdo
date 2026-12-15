@@ -160,6 +160,7 @@ reviewdo -config config.json review -post owner/repo#12  # post it
 reviewdo -config config.json review -model m -think false owner/repo#12
 reviewdo -config config.json facts [-units] owner/repo#12  # print the code-side checks for a PR, no model
 reviewdo units -dir checkout -base sha -head sha  # print each deep-pass call (system prompt, input, schema, units) as JSON lines, no model or config
+reviewdo chains -dir checkout -base sha -head sha  # print the change cut into chains of logic as JSON lines, no model or config
 reviewdo -config config.json run                         # poll loop (default)
 ```
 
@@ -204,6 +205,25 @@ findings, how many rejected Copilot findings were repeated, time and tool
 calls per PR, and the comments that matched nothing, which
 `runs/<label>/triage.md` lists for checking by hand. There is no pass/fail
 gate; compare runs.
+
+## Chains
+
+`reviewdo chains` is an experimental cut of a change into units that each hold one train of logic. It is not used by reviews yet.
+
+```
+reviewdo chains -dir checkout -base sha -head sha [-cap 30000] [-callers 1] [-caller-limit 5] [-bridge] [-sandbox docker|none]
+```
+
+- **One chain per top-level changed symbol.** A top-level symbol is a changed function, type, field or markup block that no other changed symbol calls or uses. Its chain holds it and every changed symbol reachable from it through changed symbols only. A changed symbol reached by several chains is repeated in each.
+- **Unchanged code below is a signature.** What the changed code calls or uses is shown as its signature and documentation comment, never its body. A call through an interface stops at the interface unless an implementation was edited.
+- **Unchanged code above is shown in full, one level.** Direct callers and users of a changed symbol are shown in full, up to `-caller-limit` per symbol and within `-cap`; the rest are named. When several chains share a changed symbol, its unchanged callers go in one extra unit with role `users`.
+- **Over `-cap` bytes** a chain is split at a symbol boundary and the cut is recorded as forced.
+- **Changed lines outside any symbol** (imports, comments, styles) go in `residual` units.
+- **Tests and files with no index** are cut as `units` cuts them, as kind `plain`.
+
+Each line of output is one unit: `kind` (`chain`, `residual` or `plain`), `role`, `symbols` (path, name, lines, whether changed), `seams` (where the unit was cut), `changed_lines`, `unresolved_share`, `text` and `bytes`.
+
+Chains need to know what each reference resolves to. That comes from two optional indexers in [`tools/`](tools/README.md): a Roslyn program for C# (needs the .NET SDK to build) and a Node program for TypeScript, JavaScript and Svelte (`npm ci --ignore-scripts` in `tools/index-ts`). Neither installs packages for, builds, or runs code from the repository under review. By default each runs in a docker container with networking off (`mcr.microsoft.com/dotnet/sdk:10.0`, `node:24-slim`); `-sandbox none` runs them directly. Indexes are cached per head commit under the user cache directory. If an indexer is missing or fails, its files get the plain cut.
 
 ## Review guidance
 
