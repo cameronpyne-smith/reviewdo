@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/cameronpyne-smith/reviewdo/internal/chains"
 	"github.com/cameronpyne-smith/reviewdo/internal/config"
 	"github.com/cameronpyne-smith/reviewdo/internal/diff"
 	"github.com/cameronpyne-smith/reviewdo/internal/github"
@@ -40,6 +42,8 @@ Commands:
   facts [-units] owner/repo#N  print the facts computed in code for a pull request, without the model
   units -dir checkout -base sha -head sha [-question contract|inputs|exits]
                            print each deep-pass call for a local checkout as a line of JSON, without the model
+  chains -dir checkout -base sha -head sha [-cap bytes] [-callers n] [-bridge] [-sandbox docker|none]
+                           print the change cut into chains of logic as lines of JSON, without the model
 `
 
 func main() {
@@ -85,6 +89,8 @@ func main() {
 		err = showFacts(ctx, *cfgPath, args, log)
 	case "units":
 		err = exportUnits(ctx, args)
+	case "chains":
+		err = exportChains(ctx, args, log)
 	case "bench":
 		err = benchCmd(ctx, *cfgPath, args, log)
 	default:
@@ -411,4 +417,107 @@ func reviewOne(ctx context.Context, cfgPath string, args []string, log *slog.Log
 	p := poller.New(a.cfg, a.gh, a.llm, &state.State{}, false, a.slug, log)
 	p.DryRun = !*post
 	return p.Review(ctx, repo, pull, "")
+}
+
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
+
+func defaultToolsDir() string {
+	if v := os.Getenv("REVIEWDO_TOOLS"); v != "" {
+		return v
+	}
+	if exe, err := os.Executable(); err == nil {
+		if d := filepath.Join(filepath.Dir(exe), "tools"); dirExists(d) {
+			return d
+		}
+	}
+	return "tools"
+}
+
+func dirExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func exportChains(ctx context.Context, args []string, log *slog.Logger) error {
+	def := chains.DefaultOptions()
+	fs := flag.NewFlagSet("chains", flag.ExitOnError)
+	dir := fs.String("dir", "", "git checkout to read")
+	base := fs.String("base", "", "base commit")
+	head := fs.String("head", "", "head commit")
+	limit := fs.Int("cap", def.Cap, "target size of one unit in bytes, 0 for none")
+	callers := fs.Int("callers", def.Callers, "levels of unchanged callers shown in full: 0, 1 or 2")
+	callerLimit := fs.Int("caller-limit", def.CallerLimit, "unchanged callers shown in full per changed symbol")
+	bridge := fs.Bool("bridge", false, "join two changed symbols that have one unchanged function between them")
+	sandbox := fs.String("sandbox", chains.SandboxDocker, "run indexers in docker with networking off, or none to run them directly")
+	tools := fs.String("tools", defaultToolsDir(), "directory holding the indexers")
+	cache := fs.String("cache", "", "directory for built indexes (default: the user cache directory)")
+	noIndex := fs.Bool("no-index", false, "do not build or read an index; every file gets the plain cut")
+	var packages, indexes stringList
+	fs.Var(&packages, "packages", "directory of library packages for the C# indexer, repeatable (default ~/.nuget/packages)")
+	fs.Var(&indexes, "index", "read this index file instead of building one, repeatable")
+	fs.Parse(args)
+	if *dir == "" || *base == "" || *head == "" || fs.NArg() != 0 {
+		return errors.New("usage: reviewdo chains -dir checkout -base sha -head sha [-cap bytes] [-callers n] [-bridge] [-sandbox docker|none]")
+	}
+	repo := gitrepo.Open(*dir, *head, *base)
+	raw, err := repo.Diff(ctx)
+	if err != nil {
+		return fmt.Errorf("diff: %w", err)
+	}
+	var files []*diff.File
+	var paths []string
+	for _, f := range diff.Parse(raw) {
+		if !diff.Ignored(f.Path, config.DefaultIgnore) {
+			files = append(files, f)
+			paths = append(paths, f.Path)
+		}
+	}
+	var loaded []*chains.Index
+	switch {
+	case *noIndex:
+	case len(indexes) > 0:
+		for _, p := range indexes {
+			ix, err := chains.Load(p)
+			if err != nil {
+				return err
+			}
+			loaded = append(loaded, ix)
+		}
+	default:
+		if *cache == "" {
+			c, err := os.UserCacheDir()
+			if err != nil {
+				return err
+			}
+			*cache = filepath.Join(c, "reviewdo", "index")
+		}
+		if len(packages) == 0 {
+			if home, err := os.UserHomeDir(); err == nil {
+				packages = append(packages, filepath.Join(home, ".nuget", "packages"))
+			}
+		}
+		x := chains.Indexer{Tools: *tools, Cache: *cache, Sandbox: *sandbox, Packages: packages, Log: log.Info}
+		loaded = x.Indexes(ctx, *dir, *head, paths)
+	}
+	read := func(p string) (string, error) { return repo.ReadFile(ctx, p) }
+	units, rest := chains.Build(chains.NewGraph(loaded...), files, read, review.TestPath, chains.Options{Cap: *limit, Callers: *callers, CallerLimit: *callerLimit, Bridge: *bridge})
+	for _, p := range review.PlainUnits(ctx, repo, rest, nil) {
+		label := fmt.Sprintf("### %s lines %d-%d\n", p.Path, p.Start, p.End)
+		if p.Name != "" {
+			label = fmt.Sprintf("### %s in %s lines %d-%d\n", p.Name, p.Path, p.Start, p.End)
+		}
+		text := label + p.Text
+		units = append(units, chains.Unit{Kind: chains.KindPlain, Name: p.Name, Symbols: []chains.SymbolRef{{Path: p.Path, Name: p.Name, Start: p.Start, End: p.End, Changed: true}}, Seams: []chains.Seam{}, ChangedLines: p.Changed, Text: text, Bytes: len(text)})
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false)
+	for _, u := range units {
+		if err := enc.Encode(u); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -45,6 +45,40 @@ func (f *File) Changes() (added, removed int) {
 	return
 }
 
+func (f *File) LineChanges() (added map[int]bool, removed map[int][]string) {
+	added, removed = map[int]bool{}, map[int][]string{}
+	for _, h := range f.Hunks {
+		var pending []string
+		for _, l := range h.Lines {
+			if l.Kind == '-' {
+				pending = append(pending, l.Text)
+				continue
+			}
+			if len(pending) > 0 {
+				removed[l.NewNo] = append(removed[l.NewNo], pending...)
+				pending = nil
+			}
+			if l.Kind == '+' {
+				added[l.NewNo] = true
+			}
+		}
+		if len(pending) > 0 {
+			last := 0
+			for _, l := range h.Lines {
+				if l.NewNo > last {
+					last = l.NewNo
+				}
+			}
+			if last == 0 {
+				_, last = hunkStart(h.Header)
+				last--
+			}
+			removed[last+1] = append(removed[last+1], pending...)
+		}
+	}
+	return added, removed
+}
+
 func (f *File) RightText() map[int]string {
 	m := map[int]string{}
 	for _, h := range f.Hunks {

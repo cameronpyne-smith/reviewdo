@@ -226,33 +226,8 @@ type fileChanges struct {
 }
 
 func changesOf(f *diff.File) fileChanges {
-	c := fileChanges{added: map[int]bool{}, removed: map[int][]string{}}
-	for _, h := range f.Hunks {
-		var pending []string
-		for _, l := range h.Lines {
-			if l.Kind == '-' {
-				pending = append(pending, l.Text)
-				continue
-			}
-			if len(pending) > 0 {
-				c.removed[l.NewNo] = append(c.removed[l.NewNo], pending...)
-				pending = nil
-			}
-			if l.Kind == '+' {
-				c.added[l.NewNo] = true
-			}
-		}
-		if len(pending) > 0 {
-			last := 0
-			for _, l := range h.Lines {
-				if l.NewNo > last {
-					last = l.NewNo
-				}
-			}
-			c.removed[last+1] = append(c.removed[last+1], pending...)
-		}
-	}
-	return c
+	added, removed := f.LineChanges()
+	return fileChanges{added: added, removed: removed}
 }
 
 func (c fileChanges) count(start, end int) int {
@@ -529,6 +504,32 @@ func PackUnits(units []*unit, maxBytes int) [][]*unit {
 		calls = append(calls, cur)
 	}
 	return calls
+}
+
+type PlainUnit struct {
+	Path    string
+	Name    string
+	Start   int
+	End     int
+	Changed int
+	Text    string
+}
+
+func PlainUnits(ctx context.Context, repo Repo, files []*diff.File, ignore []string) []PlainUnit {
+	var out []PlainUnit
+	for _, f := range files {
+		if f.Binary || f.Deleted || diff.Ignored(f.Path, ignore) {
+			continue
+		}
+		for _, u := range fileUnits(ctx, repo, f) {
+			out = append(out, PlainUnit{Path: u.path, Name: u.name, Start: u.start, End: u.end, Changed: u.changed, Text: u.text})
+		}
+	}
+	return out
+}
+
+func TestPath(p string) bool {
+	return testDir.MatchString(p) || testFile.MatchString(p)
 }
 
 func UnitInput(call []*unit) string {
