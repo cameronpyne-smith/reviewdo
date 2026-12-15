@@ -73,6 +73,8 @@ try {
   const page = "kit/src/routes/+page.svelte";
   const about = "kit/src/routes/about/+page.svelte";
   const selection = "kit/src/lib/selection.ts";
+  const panel = "kit/src/lib/Panel.svelte";
+  const notes = "plain/src/notes.ts";
 
   check("format header", () => {
     assert.equal(index.version, 1);
@@ -83,6 +85,7 @@ try {
     assert.deepEqual(index.files, [
       badge,
       counter,
+      panel,
       format,
       selection,
       page,
@@ -91,6 +94,7 @@ try {
       geometry,
       "plain/src/legacy.ts",
       main,
+      notes,
       shapes,
     ]);
     assert.deepEqual(index.skipped, [
@@ -238,12 +242,15 @@ try {
     expectSymbol(page, "+page.svelte#button@26", "block", 26, 26);
     expectEdge(page, "+page.svelte#button@26", "calls", page, "+page.svelte#reset");
     expectEdge(page, "+page.svelte#button@26", "reads", page, "+page.svelte#summary");
-    expectEdge(page, "+page.svelte#h1@25", "reads", page, "+page.svelte#Props.title");
+    const props = expectSymbol(page, "+page.svelte#title, start, onreset", "field", 11, 11);
+    assert.equal(props.parent, idOf(page, "+page.svelte"));
+    expectEdge(page, "+page.svelte#h1@25", "reads", page, "+page.svelte#title, start, onreset");
+    expectEdge(page, "+page.svelte#total", "reads", page, "+page.svelte#title, start, onreset");
     expectEdge(page, "+page.svelte#Counter@27", "constructs", counter, "Counter.svelte");
     expectEdge(page, "+page.svelte#Counter@27", "writes", counter, "Counter.svelte#max");
     expectEdge(page, "+page.svelte#Counter@27", "writes", page, "+page.svelte#total");
     expectEdge(page, "+page.svelte#reset", "writes", page, "+page.svelte#total");
-    expectEdge(page, "+page.svelte#reset", "calls", page, "+page.svelte#Props.onreset");
+    expectEdge(page, "+page.svelte#reset", "calls", page, "+page.svelte#title, start, onreset");
     expectEdge(page, "+page.svelte#summary", "calls", format, "formatCount");
     expectEdge(page, "+page.svelte#$effect@20", "reads", page, "+page.svelte#summary");
   });
@@ -257,6 +264,50 @@ try {
     assert.equal(ownerOfLine(about, 79).name, "+page.svelte");
     expectEdge(about, "+page.svelte#section@30", "calls", selection, "select");
     expectEdge(about, "+page.svelte#footer@78", "reads", selection, "selected");
+  });
+
+  check("multi-line props and destructuring own every line", () => {
+    expectSymbol(panel, "Panel.svelte#instances", "field", 2, 3);
+    expectSymbol(panel, "Panel.svelte#block@4", "block", 4, 5);
+    expectSymbol(panel, "Panel.svelte#Props", "type", 11, 15);
+    expectSymbol(panel, "Panel.svelte#heading", "field", 17, 18);
+    expectSymbol(panel, "Panel.svelte#count", "field", 19, 20);
+    expectSymbol(panel, "Panel.svelte#onclose", "field", 21, 21);
+    expectSymbol(panel, "Panel.svelte#rest", "field", 22, 23);
+    expectSymbol(panel, "Panel.svelte#short", "field", 25, 27);
+    expectSymbol(panel, "Panel.svelte#long", "field", 28, 29);
+    assert.equal(symbol(panel, "Panel.svelte#count").contract, "count = 3");
+    const labels = expectSymbol(panel, "Panel.svelte#labels", "function", 31, 34);
+    assert.equal(labels.contract, "function labels(text: string)");
+    expectSymbol(panel, "Panel.svelte#klass", "field", 36, 36);
+    expectSymbol(panel, "Panel.svelte#$effect@40", "block", 40, 42);
+    for (const field of ["heading", "count", "onclose", "rest"]) {
+      assert.equal(symbol(panel, `Panel.svelte#${field}`).parent, idOf(panel, "Panel.svelte"));
+    }
+    const text = fs.readFileSync(path.join(fixtures, "kit/src/lib/Panel.svelte"), "utf8").split("\n");
+    const componentLines = [];
+    text.forEach((content, position) => {
+      const line = position + 1;
+      if (line < 44 && content.trim() && ownerOfLine(panel, line).kind === "component") {
+        componentLines.push(line);
+      }
+    });
+    assert.deepEqual(componentLines, [1, 6, 8, 9, 38, 43]);
+    expectEdge(panel, "Panel.svelte#section@45", "reads", panel, "Panel.svelte#heading");
+    expectEdge(panel, "Panel.svelte#section@45", "calls", panel, "Panel.svelte#onclose");
+    expectEdge(panel, "Panel.svelte#labels", "reads", panel, "Panel.svelte#count");
+    expectEdge(panel, "Panel.svelte#$effect@40", "reads", panel, "Panel.svelte#rest");
+    expectEdge(panel, "Panel.svelte#long", "calls", panel, "Panel.svelte#labels");
+  });
+
+  check("leading comments extend typescript symbols", () => {
+    const prefix = expectSymbol(notes, "PREFIX", "field", 3, 5);
+    assert.equal(prefix.contract, 'export const PREFIX = "note";');
+    const note = expectSymbol(notes, "note", "function", 7, 11);
+    assert.equal(note.contract, "export function note(color: Color): string");
+    expectSymbol(notes, "block@15", "block", 15, 15);
+    assert.equal(ownerOfLine(notes, 13), undefined);
+    expectEdge(notes, "block@15", "calls", notes, "note");
   });
 
   check("determinism", () => {

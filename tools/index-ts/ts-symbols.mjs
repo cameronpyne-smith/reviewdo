@@ -201,7 +201,7 @@ export function identifierRole(node) {
   return "read";
 }
 
-export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, prefix = "", svelte = false }) {
+export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, baseLine = 0, prefix = "", svelte = false, inSvelteFile = false }) {
   const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKind);
   const roles = new Map();
   const identifiers = [];
@@ -210,8 +210,31 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
 
   const absolute = (offset) => offset + baseOffset;
   const startWithDocs = (node) => node.getStart(sourceFile, true);
+  const leadingStart = (node) => {
+    let boundary = node.getStart(sourceFile, false);
+    const ranges = ts.getLeadingCommentRanges(text, node.pos) ?? [];
+    for (let index = ranges.length - 1; index >= 0; index--) {
+      const between = text.slice(ranges[index].end, boundary);
+      if ((between.match(/\n/g) ?? []).length > 1) {
+        break;
+      }
+      boundary = ranges[index].pos;
+    }
+    return Math.min(startWithDocs(node), boundary);
+  };
+  const fillLineGaps = (symbols) => {
+    const ordered = [...symbols].sort((left, right) => left.start - right.start);
+    for (let index = 0; index < ordered.length - 1; index++) {
+      const nextLocal = ordered[index + 1].start - baseOffset;
+      const nextLineStart = absolute(text.lastIndexOf("\n", nextLocal - 1) + 1);
+      if (nextLineStart > ordered[index].end) {
+        ordered[index].end = nextLineStart;
+      }
+    }
+    return symbols;
+  };
   const slice = (start, end) => stripCarriageReturns(text.slice(start, end)).trimEnd();
-  const lineOfLocal = (offset) => sourceFile.getLineAndCharacterOfPosition(offset).line;
+  const lineOfLocal = (offset) => sourceFile.getLineAndCharacterOfPosition(offset).line + baseLine;
   const dedentFrom = (start, end) => dedent(slice(start, end), columnOf(text, start));
 
   const makeSymbol = (fields) => ({
@@ -325,7 +348,7 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
     const symbol = makeSymbol({
       kind: "type",
       name,
-      start: startWithDocs(node),
+      start: leadingStart(node),
       end: node.end,
       names: node.name ? [node.name.getStart(sourceFile)] : [],
       contract: typeContract(node, node.members, node.members.pos, "}"),
@@ -338,7 +361,7 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
     const symbol = makeSymbol({
       kind: "type",
       name,
-      start: startWithDocs(node),
+      start: leadingStart(node),
       end: node.end,
       names: [node.name.getStart(sourceFile)],
       contract: typeContract(node, node.members, node.members.pos, "}"),
@@ -352,7 +375,7 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
     const symbol = makeSymbol({
       kind: "type",
       name,
-      start: startWithDocs(node),
+      start: leadingStart(node),
       end: node.end,
       names: [node.name.getStart(sourceFile)],
       contract: literal
@@ -369,7 +392,7 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
     makeSymbol({
       kind: "enum",
       name,
-      start: startWithDocs(node),
+      start: leadingStart(node),
       end: node.end,
       names: [node.name.getStart(sourceFile), ...node.members.map((member) => member.name.getStart(sourceFile))],
       contract: dedentFrom(startWithDocs(node), node.end),
@@ -409,11 +432,11 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
     const declarations = statement.declarationList.declarations;
     const keyword = declarationKeyword(statement);
     const isLegacyProp = svelte && hasModifier(statement, ts.SyntaxKind.ExportKeyword) && keyword !== "const";
-    const statementStart = startWithDocs(statement);
+    const statementStart = leadingStart(statement);
     declarations.forEach((declaration, position) => {
       const isFirst = position === 0;
       const isLast = position === declarations.length - 1;
-      const declarationStart = isFirst ? statementStart : declaration.getStart(sourceFile);
+      const declarationStart = isFirst ? statementStart : leadingStart(declaration);
       const declarationEnd = isLast ? statement.end : declaration.end;
       const contractStart = isFirst ? statement.getStart(sourceFile, false) : declaration.getStart(sourceFile);
       const contractPrefix = isFirst ? "" : `${keyword} `;
@@ -456,13 +479,10 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
           }
           const member = propsType?.children.find((child) => child.name === `${propsType.name}.${key}`);
           if (member) {
-            member.names.push(...offsets.map(absolute));
             member.prop = true;
-            member.propKeys = [key];
-            return;
           }
-          const elementStart = elementPosition === 0 && !propsType ? declarationStart : element.getStart(sourceFile);
-          const elementEnd = elementPosition === elements.length - 1 && !propsType ? declarationEnd : element.end;
+          const elementStart = elementPosition === 0 ? declarationStart : leadingStart(element);
+          const elementEnd = elementPosition === elements.length - 1 ? declarationEnd : element.end;
           result.push(
             makeSymbol({
               kind: "field",
@@ -500,7 +520,7 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
       if (ts.isIdentifier(declaration.name) && declaration.initializer && isFunctionValue(declaration.initializer)) {
         const value = unwrapExpression(declaration.initializer);
         const signatureEnd = ts.isArrowFunction(value) ? value.equalsGreaterThanToken.end : value.body.getStart(sourceFile);
-        const docsStart = isFirst ? statementStart : contractStart;
+        const docsStart = isFirst ? startWithDocs(statement) : contractStart;
         result.push(
           makeSymbol({
             kind: "function",
@@ -533,7 +553,7 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
       identifiersInName.forEach((identifier, identifierPosition) => {
         const bindingElement = identifier.parent;
         const elementStart =
-          identifierPosition === 0 ? declarationStart : (ts.isBindingElement(bindingElement) ? bindingElement : identifier).getStart(sourceFile);
+          identifierPosition === 0 ? declarationStart : leadingStart(ts.isBindingElement(bindingElement) ? bindingElement : identifier);
         const elementEnd =
           identifierPosition === identifiersInName.length - 1
             ? declarationEnd
@@ -551,11 +571,11 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
         );
       });
     });
-    return result;
+    return fillLineGaps(result);
   };
 
   const blockSymbol = (statements, namePrefix, label) => {
-    const start = statements[0].getStart(sourceFile, true);
+    const start = leadingStart(statements[0]);
     const end = statements[statements.length - 1].end;
     return makeSymbol({
       kind: "block",
@@ -623,9 +643,10 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
       }
       if (
         ts.isImportEqualsDeclaration(statement) ||
-        ts.isExportDeclaration(statement) ||
-        ts.isEmptyStatement(statement) ||
-        (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression))
+        (!inSvelteFile &&
+          (ts.isExportDeclaration(statement) ||
+            ts.isEmptyStatement(statement) ||
+            (ts.isExpressionStatement(statement) && ts.isStringLiteral(statement.expression))))
       ) {
         flush();
         continue;
@@ -637,7 +658,7 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
           makeSymbol({
             kind: "function",
             name,
-            start: startWithDocs(statement),
+            start: leadingStart(statement),
             end: statement.end,
             names: statement.name ? [statement.name.getStart(sourceFile)] : [],
             contract: functionContract(statement, statement.body?.getStart(sourceFile)),
@@ -679,7 +700,7 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
           makeSymbol({
             kind: "function",
             name: `${namePrefix}default`,
-            start: startWithDocs(statement),
+            start: leadingStart(statement),
             end: statement.end,
             contract: dedentFrom(startWithDocs(statement), signatureEnd),
             hasBody: true,
@@ -714,7 +735,7 @@ export function analyzeScript({ text, fileName, scriptKind, baseOffset = 0, pref
     const symbol = makeSymbol({
       kind: "type",
       name: qualified,
-      start: startWithDocs(node),
+      start: leadingStart(node),
       end: node.end,
       names,
     });

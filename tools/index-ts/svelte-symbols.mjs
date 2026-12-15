@@ -179,8 +179,10 @@ export function analyzeSvelte(text, relativePath) {
       fileName: `${relativePath}.ts`,
       scriptKind: isTypeScript(script) ? ts.ScriptKind.TS : ts.ScriptKind.JS,
       baseOffset: contentStart,
+      baseLine: lineOf(contentStart),
       prefix,
       svelte: script === ast.instance,
+      inSvelteFile: true,
     });
     parseErrors += analysis.parseErrors;
     for (const [offset, role] of analysis.roles) {
