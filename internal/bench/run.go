@@ -223,6 +223,7 @@ type PRScore struct {
 	Reproduced int      `json:"reproduced"`
 	Posted     int      `json:"posted"`
 	Unmatched  int      `json:"unmatched"`
+	FalseAlarm int      `json:"false_alarm"`
 	Dropped    int      `json:"dropped"`
 	Took       string   `json:"took"`
 	ToolCalls  int      `json:"tool_calls"`
@@ -275,12 +276,12 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label string, lo
 			return nil, err
 		}
 		ps := PRScore{Ref: r.Ref(), Error: r.Error, DiffOnly: r.DiffOnly, Took: r.Took.Round(time.Second).String(), ToolCalls: r.ToolCalls, Output: r.OutputTokens}
-		var golden []Finding
-		for _, f := range g.Scored() {
-			if f.Verdict == "valid" || f.Verdict == "invalid" {
-				golden = append(golden, f)
-			}
+		reads, err := dir.LoadReads(r.Repo, r.Number)
+		if err != nil {
+			return nil, err
 		}
+		kn := knownBugs(g, reads)
+		golden := kn.findings
 		var posted []RunFinding
 		for _, f := range r.Findings {
 			if f.Dropped {
@@ -302,7 +303,7 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label string, lo
 		det := map[string]string{}
 		for _, gf := range golden {
 			for _, rf := range posted {
-				if rf.Path == gf.Path && abs(rf.Line-gf.Line) <= 5 {
+				if kn.near(gf, rf.Path, rf.Line) {
 					det[gf.ID] = rf.ID
 					break
 				}
@@ -343,6 +344,9 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label string, lo
 		for _, rf := range posted {
 			if !usedCandidates[rf.ID] {
 				ps.Unmatched++
+				if kn.inClean(rf.Path, rf.Line) {
+					ps.FalseAlarm++
+				}
 				fmt.Fprintf(&triage, "## %s %s:%d (%s) [%s]\n\n%s\n\n", r.Ref(), rf.Path, rf.Line, rf.Severity, rf.ID, rf.Body)
 			}
 		}
@@ -354,6 +358,7 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label string, lo
 		sc.Total.Reproduced += ps.Reproduced
 		sc.Total.Posted += ps.Posted
 		sc.Total.Unmatched += ps.Unmatched
+		sc.Total.FalseAlarm += ps.FalseAlarm
 		sc.Total.Dropped += ps.Dropped
 		sc.Total.ToolCalls += ps.ToolCalls
 		sc.Total.Output += ps.Output
@@ -401,7 +406,11 @@ func PrintScore(w io.Writer, sc *Score) {
 	if sc.Total.Invalid > 0 {
 		fmt.Fprintf(w, "  reproduced noise %d/%d", sc.Total.Reproduced, sc.Total.Invalid)
 	}
-	fmt.Fprintf(w, "  unmatched %d of %d posted\n", sc.Total.Unmatched, sc.Total.Posted)
+	fmt.Fprintf(w, "  unmatched %d of %d posted", sc.Total.Unmatched, sc.Total.Posted)
+	if sc.Total.FalseAlarm > 0 {
+		fmt.Fprintf(w, "  (%d in code a reader confirmed clean)", sc.Total.FalseAlarm)
+	}
+	fmt.Fprintln(w)
 }
 
 func PrintCompare(w io.Writer, a, b *Score) {
