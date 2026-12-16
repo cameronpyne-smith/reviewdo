@@ -34,6 +34,8 @@ type PR struct {
 	Reviews      []github.PullReviewSummary `json:"reviews"`
 	Threads      []github.ReviewThread      `json:"threads"`
 	MinedAt      time.Time                  `json:"mined_at"`
+	Diffs        map[string]string          `json:"diffs,omitempty"`
+	dir          string
 }
 
 func (p *PR) Ref() string { return fmt.Sprintf("%s#%d", p.Repo, p.Number) }
@@ -53,6 +55,20 @@ type Finding struct {
 	Locked   bool      `json:"locked,omitempty"`
 	Dup      string    `json:"duplicate_of,omitempty"`
 	At       time.Time `json:"at,omitempty"`
+	Kind     string    `json:"kind,omitempty"`
+	Fix      string    `json:"fix,omitempty"`
+	FixCheck string    `json:"fix_check,omitempty"`
+}
+
+func (f Finding) Reviewed() bool { return f.Source == "copilot" || f.Source == "self" }
+
+type Round struct {
+	Commit   string    `json:"commit"`
+	At       time.Time `json:"at"`
+	Source   string    `json:"source"`
+	Findings int       `json:"findings"`
+	Listed   int       `json:"listed,omitempty"`
+	Clean    bool      `json:"clean"`
 }
 
 type Golden struct {
@@ -67,6 +83,7 @@ type Golden struct {
 	Size       int       `json:"size"`
 	Files      int       `json:"files"`
 	Findings   []Finding `json:"findings"`
+	Rounds     []Round   `json:"rounds,omitempty"`
 }
 
 func (g *Golden) Ref() string { return fmt.Sprintf("%s#%d", g.Repo, g.Number) }
@@ -74,7 +91,7 @@ func (g *Golden) Ref() string { return fmt.Sprintf("%s#%d", g.Repo, g.Number) }
 func (g *Golden) Scored() []Finding {
 	var out []Finding
 	for _, f := range g.Findings {
-		if f.Commit == g.Commit || f.Source != "copilot" {
+		if f.Commit == g.Commit || !f.Reviewed() {
 			out = append(out, f)
 		}
 	}
@@ -84,7 +101,7 @@ func (g *Golden) Scored() []Finding {
 func (g *Golden) Count(verdict string) int {
 	n := 0
 	for _, f := range g.Scored() {
-		if f.Source == "copilot" && f.Verdict == verdict && f.Dup == "" {
+		if f.Reviewed() && f.Verdict == verdict && f.Dup == "" {
 			n++
 		}
 	}
@@ -149,6 +166,9 @@ func (d Dir) LoadGolden(repo string, number int) (*Golden, error) {
 
 func (d Dir) walk(kind string, visit func(path string) error) error {
 	root := filepath.Join(d.Root, kind)
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
 	err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err

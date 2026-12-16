@@ -20,7 +20,8 @@ const benchUsage = `Usage: reviewdo bench [-dir bench] <command>
 
 Commands:
   mine -authors a,b [-org o]       collect pull requests with Copilot reviews into the pool
-  label [-since d] [-relabel]      build golden files and label Copilot findings from the author's replies
+  label [-since d] [-relabel] [-from dir] [-self-marker text] [-no-model]
+                                   build golden files and label review findings from the author's replies
   dedupe [-since d] [-only owner/repo#N]
                                    mark golden findings that repeat an earlier one so each problem scores once
   propose [-since d] [-n 10] [-include owner/repo#N,...] [-write]
@@ -180,6 +181,9 @@ func benchLabel(ctx context.Context, cfgPath string, dir bench.Dir, args []strin
 	since := fs.String("since", "", "only PRs reviewed on or after this date (YYYY-MM-DD)")
 	relabel := fs.Bool("relabel", false, "relabel findings that already have a verdict")
 	only := fs.String("only", "", "only this PR (owner/repo#N)")
+	from := fs.String("from", "", "read pull requests from this export directory, not the pool")
+	marker := fs.String("self-marker", "", "text that starts every review and comment written by the authors' own review tool")
+	noModel := fs.Bool("no-model", false, "leave findings the rules cannot decide without a verdict")
 	model, think := llmFlags(fs)
 	fs.Parse(args)
 	s, err := parseDate(*since)
@@ -190,7 +194,7 @@ func benchLabel(ctx context.Context, cfgPath string, dir bench.Dir, args []strin
 	if err != nil {
 		return err
 	}
-	return bench.Label(ctx, withOverrides(a, *model, *think), dir, bench.LabelOptions{Since: s, Relabel: *relabel, Only: *only}, log)
+	return bench.Label(ctx, withOverrides(a, *model, *think), dir, bench.LabelOptions{Since: s, Relabel: *relabel, Only: *only, From: *from, SelfMarker: *marker, NoModel: *noModel}, log)
 }
 
 func benchPropose(dir bench.Dir, args []string) error {

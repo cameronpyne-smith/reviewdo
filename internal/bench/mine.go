@@ -110,10 +110,10 @@ func toPR(sp github.SearchedPull, d *github.PullDetail) *PR {
 	return p
 }
 
-func authorReplies(t github.ReviewThread) string {
+func authorReplies(t github.ReviewThread, marker string) string {
 	var parts []string
 	for _, c := range t.Comments[1:] {
-		if isCopilot(c.Author) {
+		if isCopilot(c.Author) || marked(c.Body, marker) {
 			continue
 		}
 		parts = append(parts, fmt.Sprintf("@%s: %s", c.Author, strings.TrimSpace(c.Body)))

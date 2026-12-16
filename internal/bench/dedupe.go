@@ -38,7 +38,7 @@ func Dedupe(ctx context.Context, llm *ollama.Client, dir Dir, opt DedupeOptions,
 		var scored []*Finding
 		for i := range g.Findings {
 			f := &g.Findings[i]
-			if f.Source != "copilot" || f.Commit != g.Commit || (f.Verdict != "valid" && f.Verdict != "invalid") {
+			if !f.Reviewed() || f.Commit != g.Commit || (f.Verdict != "valid" && f.Verdict != "invalid") {
 				continue
 			}
 			scored = append(scored, f)
