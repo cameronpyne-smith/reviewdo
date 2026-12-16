@@ -211,7 +211,7 @@ gate; compare runs.
 `reviewdo chains` is an experimental cut of a change into units that each hold one train of logic. It is not used by reviews yet.
 
 ```
-reviewdo chains -dir checkout -base sha -head sha [-cap 30000] [-callers 1] [-caller-limit 5] [-bridge] [-sandbox docker|none]
+reviewdo chains -dir checkout -base sha -head sha [-cap 60000] [-callers 1] [-caller-limit 5] [-siblings=false] [-bridge] [-sandbox docker|none]
 ```
 
 - **One chain per top-level changed symbol.** A top-level symbol is a changed function, type, field or markup block that no other changed symbol calls or uses. Its chain holds it and every changed symbol reachable from it through changed symbols only. A changed symbol reached by several chains is repeated in each.

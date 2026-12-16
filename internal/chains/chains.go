@@ -37,7 +37,7 @@ type Options struct {
 }
 
 func DefaultOptions() Options {
-	return Options{Cap: 30000, Callers: 1, CallerLimit: 5}
+	return Options{Cap: 60000, Callers: 1, CallerLimit: 5, Siblings: true}
 }
 
 type SymbolRef struct {

@@ -451,7 +451,7 @@ func exportChains(ctx context.Context, args []string, log *slog.Logger) error {
 	callers := fs.Int("callers", def.Callers, "levels of unchanged callers shown in full: 0, 1 or 2")
 	callerLimit := fs.Int("caller-limit", def.CallerLimit, "unchanged callers shown in full per changed symbol")
 	bridge := fs.Bool("bridge", false, "join two changed symbols that have one unchanged function between them")
-	siblings := fs.Bool("siblings", false, "show other changed code that reads or writes a changed field in the unit")
+	siblings := fs.Bool("siblings", def.Siblings, "show other changed code that reads or writes a changed field in the unit")
 	sandbox := fs.String("sandbox", chains.SandboxDocker, "run indexers in docker with networking off, or none to run them directly")
 	tools := fs.String("tools", defaultToolsDir(), "directory holding the indexers")
 	cache := fs.String("cache", "", "directory for built indexes (default: the user cache directory)")

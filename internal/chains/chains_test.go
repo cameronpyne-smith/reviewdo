@@ -329,11 +329,11 @@ func TestSiblingsShowOtherChangedUsersOfAChangedField(t *testing.T) {
 	f.edge("Doc.HasKey", "Doc.KeyHash", "reads")
 	files := f.change("Doc.Strip", "Doc.KeyHash", "Doc.HasKey")
 	check(t, f.build(DefaultOptions(), files),
-		"chain/entry changed:Doc.Strip changed:Doc.KeyHash",
-		"chain/entry changed:Doc.HasKey changed:Doc.KeyHash")
-	o := DefaultOptions()
-	o.Siblings = true
-	check(t, f.build(o, files),
 		"chain/entry changed:Doc.Strip changed:Doc.KeyHash sibling:Doc.HasKey",
 		"chain/entry changed:Doc.HasKey changed:Doc.KeyHash sibling:Doc.Strip")
+	o := DefaultOptions()
+	o.Siblings = false
+	check(t, f.build(o, files),
+		"chain/entry changed:Doc.Strip changed:Doc.KeyHash",
+		"chain/entry changed:Doc.HasKey changed:Doc.KeyHash")
 }
