@@ -39,6 +39,7 @@ type Poller struct {
 	lock     *turnLock
 	DryRun   bool
 	Units    []string
+	Chains   *ChainSettings
 	DeepOnly bool
 	DeepStop bool
 	PreDeep  *PreDeep
@@ -605,7 +606,7 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 	start := time.Now()
 	budget := p.cfg.Review.TimeBudget.Duration
 	reserve := budget * 2 / 5
-	deep := repo != nil && p.PreDeep == nil && (len(p.Units) > 0 || p.cfg.Review.Units != nil && *p.cfg.Review.Units)
+	deep := repo != nil && p.PreDeep == nil && (len(p.Units) > 0 || p.Chains != nil || p.cfg.Review.Units != nil && *p.cfg.Review.Units)
 	var tm Timing
 	hard := start.Add(p.cfg.Review.Timeout.Duration)
 	if d, ok := ctx.Deadline(); ok && d.Before(hard) {
@@ -618,6 +619,9 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 			deadline = last
 		}
 		units := review.Units(ctx, repo, promptFiles, p.cfg.Review.Ignore, p.Units)
+		if p.Chains != nil {
+			units = p.Chains.units(ctx, repo, promptFiles, p.cfg.Review.Ignore, log)
+		}
 		var draws []review.DrawSpec
 		for _, d := range p.cfg.Review.UnitsDraws {
 			spec := review.DrawSpec{Question: d.Question, Temperature: d.Temperature, Model: d.Model}

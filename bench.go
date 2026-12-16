@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/cameronpyne-smith/reviewdo/internal/bench"
+	"github.com/cameronpyne-smith/reviewdo/internal/chains"
 	"github.com/cameronpyne-smith/reviewdo/internal/config"
 	"github.com/cameronpyne-smith/reviewdo/internal/ollama"
 	"github.com/cameronpyne-smith/reviewdo/internal/poller"
@@ -28,6 +29,7 @@ Commands:
                                    propose a smoke set from the labelled pool
   run -label l [-set smoke.json] [-only owner/repo#N] [-units path:line,...] [-budget d] [-model m] [-think v]
       [-overlay review.json] [-deep-only] [-phase units|rest] [-units-from l] [-no-score]
+      [-chains] [-chain-cap 60000] [-chain-siblings=false] [-chain-sandbox docker|none]
                                    review every PR in the set at the commit Copilot reviewed
   score -label l                   score a run against the golden files
   verify -from l1,l2 -label l [-sample 40] [-seed 1] [-prompt file] [-only owner/repo#N] [-list]
@@ -257,6 +259,11 @@ func benchRun(ctx context.Context, cfgPath string, dir bench.Dir, args []string,
 	phase := fs.String("phase", "", "units: stop after the units pass and save its findings; rest: skip it and use -units-from")
 	unitsFrom := fs.String("units-from", "", "label of a -phase units run to take the units findings from")
 	noScore := fs.Bool("no-score", false, "do not score the run")
+	def := chains.DefaultOptions()
+	useChains := fs.Bool("chains", false, "cut the change into chains of logic for the units pass")
+	chainCap := fs.Int("chain-cap", def.Cap, "target size of one chain unit in bytes, 0 for none")
+	chainSiblings := fs.Bool("chain-siblings", def.Siblings, "show other changed code that uses a changed field in the unit")
+	chainSandbox := fs.String("chain-sandbox", chains.SandboxDocker, "run indexers in docker with networking off, or none to run them directly")
 	model, think := llmFlags(fs)
 	fs.Parse(args)
 	if *label == "" {
@@ -278,7 +285,17 @@ func benchRun(ctx context.Context, cfgPath string, dir bench.Dir, args []string,
 		}
 	}
 	llm := withOverrides(a, *model, *think)
-	if err := bench.Run(ctx, a.cfg, a.gh, llm, dir, a.slug, bench.RunOptions{Set: *set, Label: *label, Only: *only, Units: splitList(*units), Budget: *budget, DeepOnly: *deepOnly, Phase: *phase, UnitsFrom: *unitsFrom}, log); err != nil {
+	var chainSet *poller.ChainSettings
+	if *useChains {
+		x, err := defaultIndexer(*chainSandbox)
+		if err != nil {
+			return err
+		}
+		opt := def
+		opt.Cap, opt.Siblings = *chainCap, *chainSiblings
+		chainSet = &poller.ChainSettings{Options: opt, Indexer: x}
+	}
+	if err := bench.Run(ctx, a.cfg, a.gh, llm, dir, a.slug, bench.RunOptions{Set: *set, Label: *label, Only: *only, Units: splitList(*units), Budget: *budget, DeepOnly: *deepOnly, Phase: *phase, UnitsFrom: *unitsFrom, Chains: chainSet}, log); err != nil {
 		return err
 	}
 	if *noScore || *phase == "units" {

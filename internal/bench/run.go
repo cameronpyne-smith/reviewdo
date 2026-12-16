@@ -84,6 +84,7 @@ type RunOptions struct {
 	DeepOnly  bool
 	Phase     string
 	UnitsFrom string
+	Chains    *poller.ChainSettings
 }
 
 func runPath(dir Dir, label, repo string, number int) string {
@@ -103,6 +104,7 @@ func Run(ctx context.Context, cfg *config.Config, gh *github.Client, llm *ollama
 	}
 	p := poller.New(&bcfg, gh, llm, nil, false, slug, log)
 	p.Units = opt.Units
+	p.Chains = opt.Chains
 	p.DryRun = true
 	p.DeepOnly = opt.DeepOnly
 	p.DeepStop = opt.Phase == "units"

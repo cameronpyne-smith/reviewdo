@@ -168,6 +168,8 @@ func (s *Store) git(ctx context.Context, dir string, timeout time.Duration, auth
 
 func (r *Repo) Head() string { return r.head }
 
+func (r *Repo) Dir() string { return r.dir }
+
 func (r *Repo) Base() string { return r.base }
 
 func (r *Repo) run(ctx context.Context, args ...string) ([]byte, error) {

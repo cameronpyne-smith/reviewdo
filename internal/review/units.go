@@ -32,6 +32,10 @@ const BlockPrompt = `For each block, first state in two sentences what it sets u
 
 Severity: critical means it will certainly break, lose data or open a security hole; major means a likely bug; minor means worth fixing but not blocking; nit means optional.`
 
+const ChainNote = `The input is one chain of code changed together. Lines marked + were added by the change and lines marked - were removed. The section "Changed code" holds the functions the change touched. The other sections show code they call, are called by or share data with, as context. Report only problems in the changed code, or problems the change causes in the other code shown.
+
+`
+
 type DrawSpec struct {
 	Question    string
 	Temperature *float64
@@ -137,6 +141,29 @@ type unit struct {
 	risk    int
 	text    string
 	block   bool
+	whole   bool
+	paths   []string
+}
+
+type Unit = unit
+
+type ChainSpan struct {
+	Path  string
+	Name  string
+	Start int
+	End   int
+}
+
+func WholeUnit(spans []ChainSpan, changed int, text string) *unit {
+	u := &unit{path: spans[0].Path, name: spans[0].Name, start: spans[0].Start, end: spans[0].End, changed: changed, risk: risk(text), text: text, whole: true}
+	seen := map[string]bool{}
+	for _, s := range spans {
+		if !seen[s.Path] {
+			seen[s.Path] = true
+			u.paths = append(u.paths, s.Path)
+		}
+	}
+	return u
 }
 
 func (u *unit) label() string {
@@ -493,7 +520,7 @@ func PackUnits(units []*unit, maxBytes int) [][]*unit {
 	var cur []*unit
 	size := 0
 	for _, u := range units {
-		if len(cur) > 0 && (size+u.size() > maxBytes || u.block != cur[0].block) {
+		if len(cur) > 0 && (size+u.size() > maxBytes || u.block != cur[0].block || u.whole || cur[0].whole) {
 			calls = append(calls, cur)
 			cur, size = nil, 0
 		}
@@ -573,6 +600,11 @@ func TestPath(p string) bool {
 func UnitInput(call []*unit) string {
 	var b strings.Builder
 	for _, u := range call {
+		if u.whole {
+			b.WriteString("\n")
+			b.WriteString(u.text)
+			continue
+		}
 		fmt.Fprintf(&b, "\n### %s\n", u.label())
 		b.WriteString(u.text)
 	}
@@ -598,6 +630,9 @@ type UnitCall struct {
 func callPrompt(spec DrawSpec, call []*unit) string {
 	if call[0].block {
 		return BlockPrompt
+	}
+	if call[0].whole {
+		return ChainNote + spec.prompt()
 	}
 	return spec.prompt()
 }
@@ -643,7 +678,11 @@ type unitResult struct {
 }
 
 func reviewUnitCall(ctx context.Context, llm *ollama.Client, prompt string, call []*unit, log *slog.Logger) ([]Comment, Stats, error) {
-	ctx, cancel := context.WithTimeout(ctx, unitCallTime)
+	limit := unitCallTime
+	if call[0].whole {
+		limit *= time.Duration(max(1, call[0].size()/(2*unitCallBytes)))
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	raw, st, err := RunSingle(ctx, llm.WithMinPredict(unitPredict), prompt, UnitInput(call), UnitSchema)
 	if err != nil {
@@ -659,6 +698,9 @@ func reviewUnitCall(ctx context.Context, llm *ollama.Client, prompt string, call
 	inCall := map[string]bool{}
 	for _, u := range call {
 		inCall[u.path] = true
+		for _, p := range u.paths {
+			inCall[p] = true
+		}
 	}
 	var out []Comment
 	for _, c := range r.Findings {

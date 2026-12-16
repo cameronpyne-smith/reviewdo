@@ -436,6 +436,18 @@ func defaultToolsDir() string {
 	return "tools"
 }
 
+func defaultIndexer(sandbox string) (chains.Indexer, error) {
+	c, err := os.UserCacheDir()
+	if err != nil {
+		return chains.Indexer{}, err
+	}
+	x := chains.Indexer{Tools: defaultToolsDir(), Cache: filepath.Join(c, "reviewdo", "index"), Sandbox: sandbox}
+	if home, err := os.UserHomeDir(); err == nil {
+		x.Packages = []string{filepath.Join(home, ".nuget", "packages")}
+	}
+	return x, nil
+}
+
 func dirExists(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
@@ -488,19 +500,17 @@ func exportChains(ctx context.Context, args []string, log *slog.Logger) error {
 			loaded = append(loaded, ix)
 		}
 	default:
-		if *cache == "" {
-			c, err := os.UserCacheDir()
-			if err != nil {
-				return err
-			}
-			*cache = filepath.Join(c, "reviewdo", "index")
+		x, err := defaultIndexer(*sandbox)
+		if err != nil {
+			return err
 		}
-		if len(packages) == 0 {
-			if home, err := os.UserHomeDir(); err == nil {
-				packages = append(packages, filepath.Join(home, ".nuget", "packages"))
-			}
+		x.Tools, x.Log = *tools, log.Info
+		if *cache != "" {
+			x.Cache = *cache
 		}
-		x := chains.Indexer{Tools: *tools, Cache: *cache, Sandbox: *sandbox, Packages: packages, Log: log.Info}
+		if len(packages) > 0 {
+			x.Packages = packages
+		}
 		loaded = x.Indexes(ctx, *dir, *head, paths)
 	}
 	read := func(p string) (string, error) { return repo.ReadFile(ctx, p) }
