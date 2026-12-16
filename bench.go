@@ -34,6 +34,7 @@ Commands:
                                    run the verifier over a run's findings and score its verdicts against the golden files
   export -out dir [-since d] [-refresh]
                                    write every pull request since a date, with reviews, threads, commits and diffs, to a directory
+  fetch [-set smoke.json]          clone the set's repositories and fetch each pull request's reviewed commit
   report -label l [-against l2]    print a run's score, optionally beside another run
 `
 
@@ -64,6 +65,8 @@ func benchCmd(ctx context.Context, cfgPath string, args []string, log *slog.Logg
 		return benchVerify(ctx, cfgPath, dir, rest, log)
 	case "export":
 		return benchExport(ctx, cfgPath, rest, log)
+	case "fetch":
+		return benchFetch(ctx, cfgPath, dir, rest, log)
 	case "score":
 		return benchScore(ctx, cfgPath, dir, rest, log)
 	case "report":
@@ -174,6 +177,17 @@ func benchExport(ctx context.Context, cfgPath string, args []string, log *slog.L
 		return err
 	}
 	return bench.Export(ctx, a.gh, bench.ExportOptions{Out: *out, Since: s, Refresh: *refresh}, log)
+}
+
+func benchFetch(ctx context.Context, cfgPath string, dir bench.Dir, args []string, log *slog.Logger) error {
+	fs := flag.NewFlagSet("bench fetch", flag.ExitOnError)
+	set := fs.String("set", "smoke.json", "set file in the bench directory")
+	fs.Parse(args)
+	a, err := setup(ctx, cfgPath)
+	if err != nil {
+		return err
+	}
+	return bench.Fetch(ctx, a.gh, dir, *set, log)
 }
 
 func benchLabel(ctx context.Context, cfgPath string, dir bench.Dir, args []string, log *slog.Logger) error {
