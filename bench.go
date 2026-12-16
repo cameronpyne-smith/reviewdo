@@ -32,6 +32,7 @@ Commands:
       [-chains] [-chain-cap 60000] [-chain-siblings=false] [-chain-sandbox docker|none]
                                    review every PR in the set at the commit Copilot reviewed
   score -label l [-set s.json]     score a run against the golden files, counting only the findings the set names
+  pairs -label l                   write the same-file pairs of known findings and posted comments that have no judgement in matches.jsonl
   verify -from l1,l2 -label l [-sample 40] [-seed 1] [-prompt file] [-only owner/repo#N] [-list]
                                    run the verifier over a run's findings and score its verdicts against the golden files
   export -out dir [-since d] [-refresh]
@@ -72,6 +73,8 @@ func benchCmd(ctx context.Context, cfgPath string, args []string, log *slog.Logg
 		return benchFetch(ctx, cfgPath, dir, rest, log)
 	case "score":
 		return benchScore(ctx, cfgPath, dir, rest, log)
+	case "pairs":
+		return benchPairs(dir, rest)
 	case "report":
 		return benchReport(dir, rest)
 	}
@@ -349,6 +352,21 @@ func benchScore(ctx context.Context, cfgPath string, dir bench.Dir, args []strin
 		return err
 	}
 	bench.PrintScore(os.Stdout, sc)
+	return nil
+}
+
+func benchPairs(dir bench.Dir, args []string) error {
+	fs := flag.NewFlagSet("bench pairs", flag.ExitOnError)
+	label := fs.String("label", "", "run label")
+	fs.Parse(args)
+	if *label == "" {
+		return errors.New("bench pairs: -label is required")
+	}
+	total, unjudged, err := bench.WritePairs(dir, *label)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%d same-file pairs, %d without a judgement written to pairs.jsonl\n", total, unjudged)
 	return nil
 }
 

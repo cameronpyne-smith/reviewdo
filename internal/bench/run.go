@@ -235,6 +235,7 @@ type PRScore struct {
 	Quality    int      `json:"quality"`
 	QualityHit int      `json:"quality_hit"`
 	Unscored   int      `json:"unscored"`
+	Unjudged   int      `json:"unjudged,omitempty"`
 	Dropped    int      `json:"dropped"`
 	Took       string   `json:"took"`
 	ToolCalls  int      `json:"tool_calls"`
@@ -248,6 +249,7 @@ type PRScore struct {
 type Score struct {
 	Label string    `json:"label"`
 	Model string    `json:"model"`
+	Judge string    `json:"judge,omitempty"`
 	PRs   []PRScore `json:"prs"`
 	Total PRScore   `json:"total"`
 }
@@ -308,7 +310,16 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label, setName s
 	if err != nil {
 		return nil, err
 	}
+	judged, haveMatches, err := loadMatches(dir, label)
+	if err != nil {
+		return nil, err
+	}
 	sc := &Score{Label: label}
+	if haveMatches {
+		sc.Judge = "matches"
+	} else if llm != nil {
+		sc.Judge = llm.Model()
+	}
 	var triage strings.Builder
 	for _, r := range runs {
 		sc.Model = r.Model
@@ -332,13 +343,30 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label, setName s
 		}
 		ps.Posted = len(posted)
 		matched := map[string]string{}
-		pairs, err := judge(ctx, llm, golden, posted)
-		if err != nil {
-			log.Warn("judge failed, using deterministic matches only", "pr", r.Ref(), "err", err)
+		also := map[string][]string{}
+		var pairs []pair
+		switch {
+		case haveMatches:
+			for _, p := range candidatePairs(r.Ref(), kn, posted) {
+				same, ok := judged[matchKey(p.PR, p.Reference, p.Candidate)]
+				if !ok {
+					ps.Unjudged++
+				}
+				if same {
+					pairs = append(pairs, pair{Reference: p.Reference, Candidate: p.Candidate})
+				}
+			}
+		case llm != nil:
+			pairs, err = judge(ctx, llm, golden, posted)
+			if err != nil {
+				log.Warn("judge failed, using deterministic matches only", "pr", r.Ref(), "err", err)
+			}
 		}
 		for _, p := range pairs {
 			if _, ok := matched[p.Reference]; !ok {
 				matched[p.Reference] = p.Candidate
+			} else if haveMatches {
+				also[p.Reference] = append(also[p.Reference], p.Candidate)
 			}
 		}
 		det := map[string]string{}
@@ -356,6 +384,9 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label, setName s
 			for _, gf := range group {
 				if cand, ok := matched[gf.ID]; ok {
 					usedCandidates[cand] = true
+					for _, c := range also[gf.ID] {
+						usedCandidates[c] = true
+					}
 					hit = true
 				}
 				if _, ok := det[gf.ID]; ok {
@@ -414,6 +445,7 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label, setName s
 		sc.Total.Quality += ps.Quality
 		sc.Total.QualityHit += ps.QualityHit
 		sc.Total.Unscored += ps.Unscored
+		sc.Total.Unjudged += ps.Unjudged
 		sc.Total.Dropped += ps.Dropped
 		sc.Total.ToolCalls += ps.ToolCalls
 		sc.Total.Output += ps.Output
@@ -443,7 +475,7 @@ func LoadScore(dir Dir, label string) (*Score, error) {
 }
 
 func PrintScore(w io.Writer, sc *Score) {
-	fmt.Fprintf(w, "run %s  model %s\n\n", sc.Label, sc.Model)
+	fmt.Fprintf(w, "run %s  model %s  judge %s\n\n", sc.Label, sc.Model, sc.Judge)
 	fmt.Fprintf(w, "%-40s %5s %5s %5s %6s %6s %6s %5s %8s %6s\n", "pr", "valid", "hit", "det", "inval", "repro", "posted", "unmat", "took", "tools")
 	rows := append(append([]PRScore{}, sc.PRs...), sc.Total)
 	for _, p := range rows {
@@ -469,6 +501,9 @@ func PrintScore(w io.Writer, sc *Score) {
 		fmt.Fprintf(w, "  (%d in code a reader confirmed clean)", sc.Total.FalseAlarm)
 	}
 	fmt.Fprintln(w)
+	if sc.Total.Unjudged > 0 {
+		fmt.Fprintf(w, "%d same-file pairs have no judgement and count as no match; run bench pairs\n", sc.Total.Unjudged)
+	}
 }
 
 func PrintCompare(w io.Writer, a, b *Score) {
