@@ -84,6 +84,7 @@ type Golden struct {
 	Files      int       `json:"files"`
 	Findings   []Finding `json:"findings"`
 	Rounds     []Round   `json:"rounds,omitempty"`
+	Stage      string    `json:"stage,omitempty"`
 }
 
 func (g *Golden) Ref() string { return fmt.Sprintf("%s#%d", g.Repo, g.Number) }

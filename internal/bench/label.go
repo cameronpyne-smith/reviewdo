@@ -122,7 +122,9 @@ func BuildGolden(p *PR, existing *Golden, marker string) *Golden {
 		g.Rounds = append(g.Rounds, Round{Commit: r.Commit, At: r.SubmittedAt, Source: source, Findings: n, Listed: listed, Clean: n == 0 && (source == "copilot" || lines <= 1)})
 	}
 	sort.SliceStable(g.Rounds, func(i, j int) bool { return g.Rounds[i].At.Before(g.Rounds[j].At) })
+	g.Stage = "copilot"
 	if self {
+		g.Stage = "self"
 		for _, r := range g.Rounds {
 			if r.Source == "self" && r.Findings > 0 {
 				g.Commit, g.ReviewedAt = r.Commit, r.At

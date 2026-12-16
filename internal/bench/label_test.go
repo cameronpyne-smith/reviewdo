@@ -64,7 +64,7 @@ func TestLabelSelfReviewRounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.Commit != "aaaaaaa1" || len(g.Rounds) != 2 || g.Rounds[0].Findings != 4 || g.Rounds[0].Listed != 1 || g.Rounds[0].Clean || !g.Rounds[1].Clean {
+	if g.Stage != "self" || g.Commit != "aaaaaaa1" || len(g.Rounds) != 2 || g.Rounds[0].Findings != 4 || g.Rounds[0].Listed != 1 || g.Rounds[0].Clean || !g.Rounds[1].Clean {
 		t.Fatalf("commit %s rounds %+v", g.Commit, g.Rounds)
 	}
 	want := map[string][4]string{
