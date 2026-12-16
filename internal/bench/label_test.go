@@ -84,4 +84,12 @@ func TestLabelSelfReviewRounds(t *testing.T) {
 	if g.Count("valid") != 2 || g.Count("invalid") != 1 {
 		t.Errorf("counts %d %d", g.Count("valid"), g.Count("invalid"))
 	}
+	g.Title = "kept"
+	d.SaveGolden(g)
+	if err := Label(context.Background(), nil, d, LabelOptions{From: export, SelfMarker: marker, NoModel: true, New: true}, log); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ = d.LoadGolden("acme/shop", 7); g.Title != "kept" {
+		t.Error("existing file was rewritten")
+	}
 }

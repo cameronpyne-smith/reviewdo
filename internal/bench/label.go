@@ -41,6 +41,7 @@ type LabelOptions struct {
 	From       string
 	SelfMarker string
 	NoModel    bool
+	New        bool
 }
 
 func marked(body, marker string) bool {
@@ -303,6 +304,9 @@ func Label(ctx context.Context, llm *ollama.Client, dir Dir, opt LabelOptions, l
 			continue
 		}
 		existing, _ := dir.LoadGolden(p.Repo, p.Number)
+		if opt.New && existing != nil {
+			continue
+		}
 		g := BuildGolden(p, existing, opt.SelfMarker)
 		if !opt.Since.IsZero() && g.ReviewedAt.Before(opt.Since) {
 			continue

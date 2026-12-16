@@ -20,7 +20,7 @@ const benchUsage = `Usage: reviewdo bench [-dir bench] <command>
 
 Commands:
   mine -authors a,b [-org o]       collect pull requests with Copilot reviews into the pool
-  label [-since d] [-relabel] [-from dir] [-self-marker text] [-no-model]
+  label [-since d] [-relabel] [-from dir] [-self-marker text] [-no-model] [-new]
                                    build golden files and label review findings from the author's replies
   dedupe [-since d] [-only owner/repo#N]
                                    mark golden findings that repeat an earlier one so each problem scores once
@@ -184,6 +184,7 @@ func benchLabel(ctx context.Context, cfgPath string, dir bench.Dir, args []strin
 	from := fs.String("from", "", "read pull requests from this export directory, not the pool")
 	marker := fs.String("self-marker", "", "text that starts every review and comment written by the authors' own review tool")
 	noModel := fs.Bool("no-model", false, "leave findings the rules cannot decide without a verdict")
+	fresh := fs.Bool("new", false, "skip pull requests that already have a golden file")
 	model, think := llmFlags(fs)
 	fs.Parse(args)
 	s, err := parseDate(*since)
@@ -194,7 +195,7 @@ func benchLabel(ctx context.Context, cfgPath string, dir bench.Dir, args []strin
 	if err != nil {
 		return err
 	}
-	return bench.Label(ctx, withOverrides(a, *model, *think), dir, bench.LabelOptions{Since: s, Relabel: *relabel, Only: *only, From: *from, SelfMarker: *marker, NoModel: *noModel}, log)
+	return bench.Label(ctx, withOverrides(a, *model, *think), dir, bench.LabelOptions{Since: s, Relabel: *relabel, Only: *only, From: *from, SelfMarker: *marker, NoModel: *noModel, New: *fresh}, log)
 }
 
 func benchPropose(dir bench.Dir, args []string) error {
