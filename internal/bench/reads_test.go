@@ -82,3 +82,26 @@ func TestKnownBugsFromReads(t *testing.T) {
 		t.Errorf("no sidecar: got %v, %v", rs, err)
 	}
 }
+
+func TestSaveSetKeepsSymlink(t *testing.T) {
+	root, held := t.TempDir(), t.TempDir()
+	real := filepath.Join(held, "smoke.json")
+	if err := os.WriteFile(real, []byte("[]"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "smoke.json")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	dir := Dir{Root: root}
+	if err := dir.SaveSet("smoke.json", []SetEntry{{Repo: "o/r", Number: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("the set file is no longer a symlink")
+	}
+	set, err := Dir{Root: held}.LoadSet("smoke.json")
+	if err != nil || len(set) != 1 {
+		t.Fatalf("set behind the link = %v, %v", set, err)
+	}
+}

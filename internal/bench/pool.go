@@ -246,5 +246,9 @@ func (d Dir) LoadSet(name string) ([]SetEntry, error) {
 }
 
 func (d Dir) SaveSet(name string, set []SetEntry) error {
-	return writeJSON(filepath.Join(d.Root, name), set)
+	path := filepath.Join(d.Root, name)
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	return writeJSON(path, set)
 }
