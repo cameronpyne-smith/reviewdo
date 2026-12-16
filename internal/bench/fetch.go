@@ -10,6 +10,17 @@ import (
 	"github.com/cameronpyne-smith/reviewdo/internal/gitrepo"
 )
 
+func FetchRepos(ctx context.Context, gh *github.Client, dir Dir, repos []string, log *slog.Logger) error {
+	store := &gitrepo.Store{Dir: filepath.Join(dir.Root, "clones"), Token: gh.Token}
+	for _, r := range repos {
+		if err := store.Update(ctx, r); err != nil {
+			return err
+		}
+		log.Info("fetched", "repo", r)
+	}
+	return nil
+}
+
 func Fetch(ctx context.Context, gh *github.Client, dir Dir, setName string, log *slog.Logger) error {
 	set, err := dir.LoadSet(setName)
 	if err != nil {

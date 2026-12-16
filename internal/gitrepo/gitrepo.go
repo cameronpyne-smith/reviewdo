@@ -75,6 +75,18 @@ func (s *Store) Clone(ctx context.Context, fullName string) (string, error) {
 	return dir, nil
 }
 
+func (s *Store) Update(ctx context.Context, fullName string) error {
+	dir, err := s.Clone(ctx, fullName)
+	if err != nil {
+		return err
+	}
+	defer s.lock(filepath.Base(dir))()
+	if _, err := s.git(ctx, dir, cloneTimeout, true, "fetch", "--quiet", "--no-recurse-submodules", "origin"); err != nil {
+		return fmt.Errorf("fetch %s: %w", fullName, err)
+	}
+	return nil
+}
+
 func (s *Store) Cloned(fullName string) bool {
 	_, name, _ := strings.Cut(fullName, "/")
 	root, err := filepath.Abs(s.Dir)

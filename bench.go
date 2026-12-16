@@ -36,7 +36,8 @@ Commands:
                                    run the verifier over a run's findings and score its verdicts against the golden files
   export -out dir [-since d] [-refresh]
                                    write every pull request since a date, with reviews, threads, commits and diffs, to a directory
-  fetch [-set smoke.json]          clone the set's repositories and fetch each pull request's reviewed commit
+  fetch [-set smoke.json] [-repos owner/repo,...]
+                                   clone the set's repositories and fetch each pull request's reviewed commit, or fetch every branch of the named repositories
   report -label l [-against l2]    print a run's score, optionally beside another run
 `
 
@@ -184,10 +185,14 @@ func benchExport(ctx context.Context, cfgPath string, args []string, log *slog.L
 func benchFetch(ctx context.Context, cfgPath string, dir bench.Dir, args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("bench fetch", flag.ExitOnError)
 	set := fs.String("set", "smoke.json", "set file in the bench directory")
+	repos := fs.String("repos", "", "instead of a set, fetch every branch of these repositories (owner/repo,...)")
 	fs.Parse(args)
 	a, err := setup(ctx, cfgPath)
 	if err != nil {
 		return err
+	}
+	if *repos != "" {
+		return bench.FetchRepos(ctx, a.gh, dir, splitList(*repos), log)
 	}
 	return bench.Fetch(ctx, a.gh, dir, *set, log)
 }
