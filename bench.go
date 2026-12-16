@@ -31,7 +31,7 @@ Commands:
       [-overlay review.json] [-deep-only] [-phase units|rest] [-units-from l] [-no-score]
       [-chains] [-chain-cap 60000] [-chain-siblings=false] [-chain-sandbox docker|none]
                                    review every PR in the set at the commit Copilot reviewed
-  score -label l                   score a run against the golden files
+  score -label l [-set s.json]     score a run against the golden files, counting only the findings the set names
   verify -from l1,l2 -label l [-sample 40] [-seed 1] [-prompt file] [-only owner/repo#N] [-list]
                                    run the verifier over a run's findings and score its verdicts against the golden files
   export -out dir [-since d] [-refresh]
@@ -306,7 +306,7 @@ func benchRun(ctx context.Context, cfgPath string, dir bench.Dir, args []string,
 	if *noScore || *phase == "units" {
 		return nil
 	}
-	sc, err := bench.ScoreRun(ctx, llm, dir, *label, log)
+	sc, err := bench.ScoreRun(ctx, llm, dir, *label, *set, log)
 	if err != nil {
 		return err
 	}
@@ -334,6 +334,7 @@ func benchDedupe(ctx context.Context, cfgPath string, dir bench.Dir, args []stri
 func benchScore(ctx context.Context, cfgPath string, dir bench.Dir, args []string, log *slog.Logger) error {
 	fs := flag.NewFlagSet("bench score", flag.ExitOnError)
 	label := fs.String("label", "", "run label")
+	set := fs.String("set", "", "set file naming the findings to score (default: the set the run used)")
 	model, think := llmFlags(fs)
 	fs.Parse(args)
 	if *label == "" {
@@ -343,7 +344,7 @@ func benchScore(ctx context.Context, cfgPath string, dir bench.Dir, args []strin
 	if err != nil {
 		return err
 	}
-	sc, err := bench.ScoreRun(ctx, withOverrides(a, *model, *think), dir, *label, log)
+	sc, err := bench.ScoreRun(ctx, withOverrides(a, *model, *think), dir, *label, *set, log)
 	if err != nil {
 		return err
 	}

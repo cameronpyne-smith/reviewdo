@@ -105,3 +105,25 @@ func TestSaveSetKeepsSymlink(t *testing.T) {
 		t.Fatalf("set behind the link = %v, %v", set, err)
 	}
 }
+
+func TestScoredFindingsFromSet(t *testing.T) {
+	root := t.TempDir()
+	dir := Dir{Root: root}
+	if err := dir.SaveSet("main.json", []SetEntry{{Repo: "o/r", Number: 1, Findings: []string{"F1", "F2"}}, {Repo: "o/r", Number: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "runs", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := scoredFindings(dir, "x", ""); err != nil || got != nil {
+		t.Fatalf("no recorded set: %v, %v", got, err)
+	}
+	os.WriteFile(filepath.Join(root, "runs", "x", "set"), []byte("main.json\n"), 0o644)
+	got, err := scoredFindings(dir, "x", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got["o/r#1"]["F1"] || !got["o/r#1"]["F2"] || got["o/r#2"] != nil {
+		t.Fatalf("got %v", got)
+	}
+}

@@ -102,6 +102,12 @@ func Run(ctx context.Context, cfg *config.Config, gh *github.Client, llm *ollama
 		bcfg.Review.TimeBudget.Duration = opt.Budget
 		bcfg.Review.Timeout.Duration = 3 * opt.Budget
 	}
+	if err := os.MkdirAll(filepath.Join(dir.RunsDir(), opt.Label), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir.RunsDir(), opt.Label, "set"), []byte(opt.Set+"\n"), 0o644); err != nil {
+		return err
+	}
 	p := poller.New(&bcfg, gh, llm, nil, false, slug, log)
 	p.Units = opt.Units
 	p.Chains = opt.Chains
@@ -226,6 +232,9 @@ type PRScore struct {
 	Posted     int      `json:"posted"`
 	Unmatched  int      `json:"unmatched"`
 	FalseAlarm int      `json:"false_alarm"`
+	Quality    int      `json:"quality"`
+	QualityHit int      `json:"quality_hit"`
+	Unscored   int      `json:"unscored"`
 	Dropped    int      `json:"dropped"`
 	Took       string   `json:"took"`
 	ToolCalls  int      `json:"tool_calls"`
@@ -264,8 +273,38 @@ func LoadRun(dir Dir, label string) ([]*RunResult, error) {
 	return out, nil
 }
 
-func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label string, log *slog.Logger) (*Score, error) {
+func scoredFindings(dir Dir, label, setName string) (map[string]map[string]bool, error) {
+	if setName == "" {
+		b, err := os.ReadFile(filepath.Join(dir.RunsDir(), label, "set"))
+		if err != nil {
+			return nil, nil
+		}
+		setName = strings.TrimSpace(string(b))
+	}
+	set, err := dir.LoadSet(setName)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]map[string]bool{}
+	for _, e := range set {
+		if len(e.Findings) == 0 {
+			continue
+		}
+		ids := map[string]bool{}
+		for _, id := range e.Findings {
+			ids[id] = true
+		}
+		out[fmt.Sprintf("%s#%d", e.Repo, e.Number)] = ids
+	}
+	return out, nil
+}
+
+func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label, setName string, log *slog.Logger) (*Score, error) {
 	runs, err := LoadRun(dir, label)
+	if err != nil {
+		return nil, err
+	}
+	chosen, err := scoredFindings(dir, label, setName)
 	if err != nil {
 		return nil, err
 	}
@@ -323,12 +362,23 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label string, lo
 					hitDet = true
 				}
 			}
+			if ids := chosen[r.Ref()]; ids != nil && group[0].Verdict == "valid" && !ids[group[0].ID] {
+				ps.Unscored++
+				continue
+			}
 			switch group[0].Verdict {
 			case "valid":
 				ps.Valid++
+				quality := kn.severity[group[0].ID] == "quality"
+				if quality {
+					ps.Quality++
+				}
 				title := firstLine(group[0].Body)
 				if hit {
 					ps.Hit++
+					if quality {
+						ps.QualityHit++
+					}
 					ps.Hits = append(ps.Hits, title)
 				} else {
 					ps.Misses = append(ps.Misses, title)
@@ -361,6 +411,9 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label string, lo
 		sc.Total.Posted += ps.Posted
 		sc.Total.Unmatched += ps.Unmatched
 		sc.Total.FalseAlarm += ps.FalseAlarm
+		sc.Total.Quality += ps.Quality
+		sc.Total.QualityHit += ps.QualityHit
+		sc.Total.Unscored += ps.Unscored
 		sc.Total.Dropped += ps.Dropped
 		sc.Total.ToolCalls += ps.ToolCalls
 		sc.Total.Output += ps.Output
@@ -404,6 +457,9 @@ func PrintScore(w io.Writer, sc *Score) {
 	}
 	if sc.Total.Valid > 0 {
 		fmt.Fprintf(w, "\nrecall %.0f%% (%d/%d valid findings)", 100*float64(sc.Total.Hit)/float64(sc.Total.Valid), sc.Total.Hit, sc.Total.Valid)
+	}
+	if d := sc.Total.Valid - sc.Total.Quality; sc.Total.Quality > 0 && d > 0 {
+		fmt.Fprintf(w, "  defects %.0f%% (%d/%d)  quality %d/%d", 100*float64(sc.Total.Hit-sc.Total.QualityHit)/float64(d), sc.Total.Hit-sc.Total.QualityHit, d, sc.Total.QualityHit, sc.Total.Quality)
 	}
 	if sc.Total.Invalid > 0 {
 		fmt.Fprintf(w, "  reproduced noise %d/%d", sc.Total.Reproduced, sc.Total.Invalid)

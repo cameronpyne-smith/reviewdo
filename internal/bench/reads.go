@@ -79,11 +79,12 @@ func (s span) holds(path string, line int) bool {
 type known struct {
 	findings []Finding
 	spans    map[string]span
+	severity map[string]string
 	clean    []span
 }
 
 func knownBugs(g *Golden, reads []Read) known {
-	k := known{spans: map[string]span{}}
+	k := known{spans: map[string]span{}, severity: map[string]string{}}
 	verdict := map[string]Read{}
 	for _, r := range reads {
 		if r.Kind == "verdict" && r.Finding != "" {
@@ -93,6 +94,7 @@ func knownBugs(g *Golden, reads []Read) known {
 	for _, f := range g.Scored() {
 		if r, ok := verdict[f.ID]; ok {
 			f.Verdict = r.Verdict
+			k.severity[f.ID] = r.Severity
 			if r.End > 0 && r.Commit == f.Commit && r.Path == f.Path {
 				k.spans[f.ID] = span{r.Path, r.Start, r.End}
 			}
@@ -116,6 +118,7 @@ func knownBugs(g *Golden, reads []Read) known {
 			}
 			k.findings = append(k.findings, Finding{ID: r.Subject, Source: "reader", Commit: r.Commit, Path: r.Path, Line: line, Body: r.Text, Verdict: "valid", Labelled: "reader"})
 			k.spans[r.Subject] = span{r.Path, r.Start, r.End}
+			k.severity[r.Subject] = r.Severity
 		}
 	}
 	var clean []span

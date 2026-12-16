@@ -233,8 +233,9 @@ func isCopilot(login string) bool {
 }
 
 type SetEntry struct {
-	Repo   string `json:"repo"`
-	Number int    `json:"number"`
+	Repo     string   `json:"repo"`
+	Number   int      `json:"number"`
+	Findings []string `json:"findings,omitempty"`
 }
 
 func (d Dir) LoadSet(name string) ([]SetEntry, error) {
