@@ -97,6 +97,20 @@ func (s *Store) Cloned(fullName string) bool {
 	return err == nil
 }
 
+func (s *Store) Has(ctx context.Context, fullName, sha string) bool {
+	_, name, _ := strings.Cut(fullName, "/")
+	root, err := filepath.Abs(s.Dir)
+	if err != nil {
+		return false
+	}
+	dir := filepath.Join(root, name)
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		return false
+	}
+	_, err = s.git(ctx, dir, cmdTimeout, false, "cat-file", "-e", sha+"^{commit}")
+	return err == nil
+}
+
 type Repo struct {
 	dir  string
 	head string
