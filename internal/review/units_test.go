@@ -19,19 +19,6 @@ func (r outlineRepo) Outline(ctx context.Context, p string) (string, error) {
 	return gitrepo.Outline(text), nil
 }
 
-func (r outlineRepo) References(ctx context.Context, name, _ string) (string, error) {
-	lines, _ := r.Grep(ctx, `\b`+name+`\b`, 100)
-	if len(lines) == 0 {
-		return "(no references)\n", nil
-	}
-	var b strings.Builder
-	b.WriteString("1 references in 1 files\n")
-	for _, l := range lines {
-		b.WriteString(l + "\n")
-	}
-	return b.String(), nil
-}
-
 const unitsFile = `package main
 
 import "fmt"
@@ -123,14 +110,6 @@ func TestPackUnitsRespectsSize(t *testing.T) {
 	calls := PackUnits(units, 100)
 	if len(calls) != 3 || len(calls[0]) != 2 || len(calls[1]) != 1 || len(calls[2]) != 1 {
 		t.Errorf("unexpected packing: %d calls", len(calls))
-	}
-}
-
-func TestAddCommentsDropsNearDuplicates(t *testing.T) {
-	have := []Comment{{Path: "a", Line: 10}}
-	out, added := AddComments(have, []Comment{{Path: "a", Line: 11}, {Path: "a", Line: 20}, {Path: "b", Line: 10}})
-	if added != 2 || len(out) != 3 {
-		t.Errorf("added %d, len %d", added, len(out))
 	}
 }
 

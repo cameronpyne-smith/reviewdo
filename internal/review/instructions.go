@@ -2,7 +2,6 @@ package review
 
 import (
 	"context"
-	"fmt"
 	"path"
 	"strings"
 )
@@ -174,28 +173,4 @@ func matchSegments(pat, segs []string) bool {
 		pat, segs = pat[1:], segs[1:]
 	}
 	return len(segs) == 0
-}
-
-func RenderInstructions(global, repo string, files []Instruction) string {
-	var b strings.Builder
-	if strings.TrimSpace(global) != "" {
-		b.WriteString("\n## Review guidance\n\n")
-		b.WriteString(strings.TrimSpace(global))
-		b.WriteString("\n")
-	}
-	if strings.TrimSpace(repo) != "" {
-		if b.Len() == 0 {
-			b.WriteString("\n## Review guidance\n")
-		}
-		b.WriteString("\n### For this repository\n\n")
-		b.WriteString(strings.TrimSpace(repo))
-		b.WriteString("\n")
-	}
-	for _, f := range files {
-		if b.Len() == 0 {
-			b.WriteString("\n## Review guidance\n")
-		}
-		fmt.Fprintf(&b, "\n### From the repository's %s\n\n%s\n", f.Source, f.Text)
-	}
-	return b.String()
 }

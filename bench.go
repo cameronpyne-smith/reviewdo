@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/cameronpyne-smith/reviewdo/internal/bench"
-	"github.com/cameronpyne-smith/reviewdo/internal/chains"
 	"github.com/cameronpyne-smith/reviewdo/internal/config"
 	"github.com/cameronpyne-smith/reviewdo/internal/ollama"
 	"github.com/cameronpyne-smith/reviewdo/internal/poller"
@@ -27,14 +26,11 @@ Commands:
                                    mark golden findings that repeat an earlier one so each problem scores once
   propose [-since d] [-n 10] [-include owner/repo#N,...] [-write]
                                    propose a smoke set from the labelled pool
-  run -label l [-set smoke.json] [-only owner/repo#N] [-units path:line,...] [-budget d] [-model m] [-think v]
-      [-overlay review.json] [-deep-only] [-phase units|rest] [-units-from l] [-no-score]
-      [-chains] [-chain-cap 60000] [-chain-siblings=false] [-chain-sandbox docker|none]
+  run -label l [-set smoke.json] [-only owner/repo#N] [-budget d] [-model m] [-think v]
+      [-overlay review.json] [-no-score]
                                    review every PR in the set at the commit Copilot reviewed
   score -label l [-set s.json]     score a run against the golden files, counting only the findings the set names
   pairs -label l                   write the same-file pairs of known findings and posted comments that have no judgement in matches.jsonl
-  verify -from l1,l2 -label l [-sample 40] [-seed 1] [-prompt file] [-only owner/repo#N] [-list]
-                                   run the verifier over a run's findings and score its verdicts against the golden files
   export -out dir [-since d] [-refresh]
                                    write every pull request since a date, with reviews, threads, commits and diffs, to a directory
   fetch [-set smoke.json] [-repos owner/repo,...] [-labelled]
@@ -65,8 +61,6 @@ func benchCmd(ctx context.Context, cfgPath string, args []string, log *slog.Logg
 		return benchPropose(dir, rest)
 	case "run":
 		return benchRun(ctx, cfgPath, dir, rest, log)
-	case "verify":
-		return benchVerify(ctx, cfgPath, dir, rest, log)
 	case "export":
 		return benchExport(ctx, cfgPath, rest, log)
 	case "fetch":
@@ -142,27 +136,6 @@ func benchMine(ctx context.Context, cfgPath string, dir bench.Dir, args []string
 		*org, _, _ = strings.Cut(a.cfg.Repos[0].Name, "/")
 	}
 	return bench.Mine(ctx, a.gh, dir, bench.MineOptions{Org: *org, Authors: logins, PRs: entries, Refresh: *refresh}, log)
-}
-
-func benchVerify(ctx context.Context, cfgPath string, dir bench.Dir, args []string, log *slog.Logger) error {
-	fs := flag.NewFlagSet("bench verify", flag.ExitOnError)
-	from := fs.String("from", "", "comma-separated run labels whose findings to verify")
-	label := fs.String("label", "", "name for this verification run")
-	only := fs.String("only", "", "only this PR (owner/repo#N)")
-	sample := fs.Int("sample", 40, "how many findings that match no golden finding to include")
-	seed := fs.Int64("seed", 1, "seed for the sample")
-	prompt := fs.String("prompt", "", "file whose text replaces the verifier system prompt")
-	list := fs.Bool("list", false, "print the selected findings and exit")
-	model, think := llmFlags(fs)
-	fs.Parse(args)
-	if *from == "" || *label == "" {
-		return errors.New("bench verify: -from and -label are required")
-	}
-	a, err := setup(ctx, cfgPath)
-	if err != nil {
-		return err
-	}
-	return bench.Verify(ctx, a.cfg, a.gh, withOverrides(a, *model, *think), dir, a.slug, bench.VerifyOptions{From: strings.Split(*from, ","), Label: *label, Only: *only, Sample: *sample, Seed: *seed, Prompt: *prompt, List: *list}, log)
 }
 
 func benchExport(ctx context.Context, cfgPath string, args []string, log *slog.Logger) error {
@@ -266,17 +239,8 @@ func benchRun(ctx context.Context, cfgPath string, dir bench.Dir, args []string,
 	set := fs.String("set", "smoke.json", "set file under the bench directory")
 	only := fs.String("only", "", "only this PR (owner/repo#N)")
 	budget := fs.Duration("budget", 0, "override review.time_budget")
-	units := fs.String("units", "", "deep pass only, on the functions containing these path:line entries")
 	overlay := fs.String("overlay", "", "JSON file of review settings applied over the configuration")
-	deepOnly := fs.Bool("deep-only", false, "deep pass on every unit, without the whole-PR pass or the synthesis")
-	phase := fs.String("phase", "", "units: stop after the units pass and save its findings; rest: skip it and use -units-from")
-	unitsFrom := fs.String("units-from", "", "label of a -phase units run to take the units findings from")
 	noScore := fs.Bool("no-score", false, "do not score the run")
-	def := chains.DefaultOptions()
-	useChains := fs.Bool("chains", false, "cut the change into chains of logic for the units pass")
-	chainCap := fs.Int("chain-cap", def.Cap, "target size of one chain unit in bytes, 0 for none")
-	chainSiblings := fs.Bool("chain-siblings", def.Siblings, "show other changed code that uses a changed field in the unit")
-	chainSandbox := fs.String("chain-sandbox", chains.SandboxDocker, "run indexers in docker with networking off, or none to run them directly")
 	model, think := llmFlags(fs)
 	fs.Parse(args)
 	if *label == "" {
@@ -286,32 +250,20 @@ func benchRun(ctx context.Context, cfgPath string, dir bench.Dir, args []string,
 	if err != nil {
 		return err
 	}
-	if *phase != "" && *phase != "units" && *phase != "rest" {
-		return fmt.Errorf("bench run: -phase must be units or rest, not %q", *phase)
-	}
-	if *phase == "rest" && *unitsFrom == "" {
-		return errors.New("bench run: -phase rest needs -units-from")
-	}
 	if *overlay != "" {
 		if err := a.cfg.ApplyReviewOverlay(*overlay); err != nil {
 			return err
 		}
 	}
 	llm := withOverrides(a, *model, *think)
-	var chainSet *poller.ChainSettings
-	if *useChains {
-		x, err := defaultIndexer(*chainSandbox)
-		if err != nil {
-			return err
-		}
-		opt := def
-		opt.Cap, opt.Siblings = *chainCap, *chainSiblings
-		chainSet = &poller.ChainSettings{Options: opt, Indexer: x}
-	}
-	if err := bench.Run(ctx, a.cfg, a.gh, llm, dir, a.slug, bench.RunOptions{Set: *set, Label: *label, Only: *only, Units: splitList(*units), Budget: *budget, DeepOnly: *deepOnly, Phase: *phase, UnitsFrom: *unitsFrom, Chains: chainSet}, log); err != nil {
+	cs, err := chainSettings(a.cfg)
+	if err != nil {
 		return err
 	}
-	if *noScore || *phase == "units" {
+	if err := bench.Run(ctx, a.cfg, a.gh, llm, dir, a.slug, bench.RunOptions{Set: *set, Label: *label, Only: *only, Budget: *budget, Chains: cs}, log); err != nil {
+		return err
+	}
+	if *noScore {
 		return nil
 	}
 	sc, err := bench.ScoreRun(ctx, llm, dir, *label, *set, log)

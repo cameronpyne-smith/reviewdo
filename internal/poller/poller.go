@@ -2,16 +2,13 @@ package poller
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/cameronpyne-smith/reviewdo/internal/config"
@@ -38,35 +35,16 @@ type Poller struct {
 	private  map[string]bool
 	lock     *turnLock
 	DryRun   bool
-	Units    []string
-	Chains   *ChainSettings
-	DeepOnly bool
-	DeepStop bool
-	PreDeep  *PreDeep
-}
-
-type PreDeep struct {
-	Comments []review.Comment
+	chains   ChainSettings
 }
 
 type Timing struct {
-	Units           time.Duration `json:"units"`
-	Whole           time.Duration `json:"whole"`
-	Rules           time.Duration `json:"rules"`
-	Triage          time.Duration `json:"triage"`
-	Verify          time.Duration `json:"verify"`
-	Synthesis       time.Duration `json:"synthesis"`
-	UnitsSkipped    int           `json:"units_calls_skipped"`
-	PartsSkipped    int           `json:"parts_skipped"`
-	PartsTimeForced int           `json:"parts_time_forced"`
-	Unverified      int           `json:"unverified"`
-	UnitsFound      int           `json:"units_found"`
-	UnitsAfterTri   int           `json:"units_after_triage"`
-	UnitsAfterVer   int           `json:"units_after_verify"`
-	TriageIn        int           `json:"triage_in"`
-	VerifyIn        int           `json:"verify_in"`
-	UnitsCount      int           `json:"units_total"`
-	UnitsCalls      int           `json:"units_calls"`
+	Units        time.Duration `json:"units"`
+	Rules        time.Duration `json:"rules"`
+	UnitsSkipped int           `json:"units_calls_skipped"`
+	UnitsFound   int           `json:"units_found"`
+	UnitsCount   int           `json:"units_total"`
+	UnitsCalls   int           `json:"units_calls"`
 }
 
 func (p *Poller) AcquireTurn() func() {
@@ -74,22 +52,12 @@ func (p *Poller) AcquireTurn() func() {
 }
 
 func (t Timing) BudgetHit() bool {
-	return t.UnitsSkipped > 0 || t.PartsSkipped > 0 || t.PartsTimeForced > 0 || t.Unverified > 0
-}
-
-func countUnits(comments []review.Comment) int {
-	n := 0
-	for _, c := range comments {
-		if c.Source == "units" {
-			n++
-		}
-	}
-	return n
+	return t.UnitsSkipped > 0
 }
 
 var trustedAssociations = map[string]bool{"OWNER": true, "MEMBER": true, "COLLABORATOR": true}
 
-func New(cfg *config.Config, gh *github.Client, llm *ollama.Client, st *state.State, fresh bool, botSlug string, log *slog.Logger) *Poller {
+func New(cfg *config.Config, gh *github.Client, llm *ollama.Client, st *state.State, fresh bool, botSlug string, chains ChainSettings, log *slog.Logger) *Poller {
 	var store *gitrepo.Store
 	if cfg.CloneDir != "" {
 		store = &gitrepo.Store{Dir: cfg.CloneDir, Token: gh.Token}
@@ -105,6 +73,7 @@ func New(cfg *config.Config, gh *github.Client, llm *ollama.Client, st *state.St
 		botLogin: botSlug + "[bot]",
 		mention:  regexp.MustCompile(`(?i)(^|\s)@` + regexp.QuoteMeta(botSlug) + `\s+review\b`),
 		log:      log,
+		chains:   chains,
 		lock:     &turnLock{path: cfg.Lock, log: log},
 	}
 }
@@ -372,12 +341,9 @@ type Outcome struct {
 	Scope    review.Scope
 	Rejected []review.Comment
 	Stats    review.Stats
-	Parts    int
 	Took     time.Duration
 	Empty    bool
-	DiffOnly bool
 	Timing   Timing
-	Deep     []review.Comment
 }
 
 func (p *Poller) Review(ctx context.Context, repoCfg config.Repo, pull *github.Pull, previousSHA string) error {
@@ -478,67 +444,10 @@ func (p *Poller) linkFindings(ctx context.Context, repo string, number int, revi
 	return p.gh.UpdateReview(ctx, repo, number, reviewID, out.Linked(ids, false))
 }
 
-func mustRead(group []*diff.File, ignore []string, max int) []string {
-	type sized struct {
-		path  string
-		lines int
-	}
-	var files []sized
-	for _, f := range group {
-		if f.Added || f.Deleted || f.Binary || diff.Ignored(f.Path, ignore) {
-			continue
-		}
-		n := 0
-		for _, h := range f.Hunks {
-			n += len(h.Lines)
-		}
-		files = append(files, sized{f.Path, n})
-	}
-	sort.SliceStable(files, func(i, j int) bool { return files[i].lines > files[j].lines })
-	var out []string
-	for i, f := range files {
-		if i >= max {
-			break
-		}
-		out = append(out, f.path)
-	}
-	return out
-}
-
-func (p *Poller) Facts(ctx context.Context, repoCfg config.Repo, pull *github.Pull, showUnits bool) (string, error) {
-	if p.store == nil {
-		return "", errors.New("clone_dir is not set")
-	}
-	raw, err := p.gh.PullDiff(ctx, repoCfg.Name, pull.Number)
-	if err != nil {
-		return "", fmt.Errorf("fetch diff: %w", err)
-	}
-	files := diff.Parse(raw)
-	repo, err := p.store.Ensure(ctx, repoCfg.Name, pull.Number, pull.Head.SHA, pull.Base.SHA)
-	if err != nil {
-		return "", err
-	}
-	start := time.Now()
-	sets := review.SiblingSets(ctx, repo, files)
-	checks, timing := review.Checks(ctx, repo, files, sets)
-	units := review.Units(ctx, repo, files, p.cfg.Review.Ignore, nil)
-	var b strings.Builder
-	for _, s := range []string{review.Symbols(ctx, repo, files), review.Siblings(ctx, repo, files, sets), review.Dependencies(ctx, repo, files), checks, review.DescribeUnits(units, review.PackUnits(units, 10<<10))} {
-		if s != "" {
-			b.WriteString(s)
-			b.WriteString("\n")
-		}
-	}
-	if showUnits {
-		for i, call := range review.PackUnits(units, 10<<10) {
-			fmt.Fprintf(&b, "\n===== call %d =====\n%s", i+1, review.UnitInput(call))
-		}
-	}
-	fmt.Fprintf(&b, "[%d files, %s; checks: %s]\n", len(files), time.Since(start).Round(time.Millisecond), timing)
-	return b.String(), nil
-}
-
 func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github.Pull, head, base, previousSHA string, log *slog.Logger) (*Outcome, error) {
+	if p.store == nil {
+		return nil, errors.New("clone_dir is not set")
+	}
 	var fullDiff []byte
 	var err error
 	if head == pull.Head.SHA {
@@ -558,322 +467,92 @@ func (p *Poller) ReviewAt(ctx context.Context, repoCfg config.Repo, pull *github
 			scope = review.Scope{Incremental: true, FromSHA: previousSHA, ToSHA: head}
 		}
 	}
-
-	var repo *gitrepo.Repo
-	if p.store != nil {
-		repo, err = p.store.Ensure(ctx, repoCfg.Name, pull.Number, head, base)
-		if err != nil {
-			log.Warn("repository unavailable, reviewing from the diff alone", "err", err)
+	reviewable := 0
+	for _, f := range promptFiles {
+		if !f.Binary && !diff.Ignored(f.Path, p.cfg.Review.Ignore) {
+			reviewable++
 		}
 	}
-	var changed, promptPaths []string
+	if reviewable == 0 {
+		return &Outcome{Files: files, Scope: scope, Empty: true}, nil
+	}
+	repo, err := p.store.Ensure(ctx, repoCfg.Name, pull.Number, head, base)
+	if err != nil {
+		return nil, fmt.Errorf("repository unavailable: %w", err)
+	}
+	var changed []string
 	for _, f := range files {
 		changed = append(changed, f.Path)
 	}
-	for _, f := range promptFiles {
-		promptPaths = append(promptPaths, f.Path)
-	}
-	var repoInstructions []review.Instruction
-	var layout string
-	if repo != nil {
-		layout = review.Layout(ctx, repo, promptPaths)
-		repoInstructions = review.RepoInstructions(ctx, repo, repo.Base(), changed)
-		for _, ins := range repoInstructions {
-			log.Debug("using repository instructions", "file", ins.Source, "bytes", len(ins.Text))
-		}
-	}
-	guidance := review.RenderInstructions(p.cfg.Instructions, repoCfg.Instructions, repoInstructions)
-	header := review.Header(repoCfg.Name, pull)
-	var dependencies string
-	if repo != nil {
-		dependencies = review.Dependencies(ctx, repo, files)
-	}
-	maxContext := p.cfg.Ollama.NumCtx * 4 / 5
-	lim := review.Limits{MaxToolCalls: p.cfg.Review.MaxToolCalls, MaxOutput: p.cfg.Review.MaxOutput, MaxContext: maxContext}
 
-	partBytes := p.cfg.Review.PartBytes
-	if room := p.cfg.Ollama.NumCtx*3*35/100 - len(guidance); room < partBytes {
-		partBytes = max(room, 20<<10)
-		log.Debug("part size reduced to leave room for reading", "part_bytes", partBytes, "guidance_bytes", len(guidance))
-	}
-	groups := review.Groups(promptFiles, p.cfg.Review.Ignore, partBytes)
-	if len(groups) == 0 {
-		return &Outcome{Files: files, Scope: scope, Empty: true}, nil
-	}
-
-	var parts []*review.Result
 	var total review.Stats
-	start := time.Now()
-	budget := p.cfg.Review.TimeBudget.Duration
-	reserve := budget * 2 / 5
-	deep := repo != nil && p.PreDeep == nil && (len(p.Units) > 0 || p.Chains != nil || p.cfg.Review.Units != nil && *p.cfg.Review.Units)
 	var tm Timing
+	start := time.Now()
 	hard := start.Add(p.cfg.Review.Timeout.Duration)
 	if d, ok := ctx.Deadline(); ok && d.Before(hard) {
 		hard = d
 	}
-	var deepComments []review.Comment
-	if deep {
-		deadline := start.Add(p.cfg.Review.UnitsTime.Duration)
-		if last := hard.Add(-budget); deadline.After(last) {
-			deadline = last
-		}
-		units := review.Units(ctx, repo, promptFiles, p.cfg.Review.Ignore, p.Units)
-		if p.Chains != nil {
-			units = p.Chains.units(ctx, repo, promptFiles, p.cfg.Review.Ignore, log)
-		}
-		var draws []review.DrawSpec
-		for _, d := range p.cfg.Review.UnitsDraws {
-			spec := review.DrawSpec{Question: d.Question, Temperature: d.Temperature, Model: d.Model}
-			if d.Think != nil {
-				spec.Think = d.Think.Value()
-			}
-			draws = append(draws, spec)
-		}
-		tm.UnitsCount = len(units)
-		if len(units) > 0 {
-			oc := review.ReviewUnits(ollama.WithPass(ctx, "units"), p.llm, units, draws, deadline, log)
-			total.Merge(oc.Stats)
-			deepComments = append(deepComments, oc.Comments...)
-			tm.UnitsSkipped += oc.Skipped
-			tm.UnitsCalls = oc.Calls
-			log.Info("deep pass", "units", oc.Units, "calls", oc.Calls, "draws", oc.Draws, "reviewed", oc.Reviewed, "findings", len(oc.Comments), "agreed", oc.Agreed, "took", time.Since(start).Round(time.Second))
-		}
+	deadline := start.Add(p.cfg.Review.TimeBudget.Duration)
+	if deadline.After(hard) {
+		deadline = hard
 	}
-	if p.PreDeep != nil {
-		deepComments = append(deepComments, p.PreDeep.Comments...)
+	res := &review.Result{}
+	units := p.chains.units(ctx, repo, promptFiles, p.cfg.Review.Ignore, log)
+	var draws []review.DrawSpec
+	for _, d := range p.cfg.Review.UnitsDraws {
+		spec := review.DrawSpec{Question: d.Question, Temperature: d.Temperature, Model: d.Model}
+		if d.Think != nil {
+			spec.Think = d.Think.Value()
+		}
+		draws = append(draws, spec)
+	}
+	tm.UnitsCount = len(units)
+	if len(units) > 0 {
+		oc := review.ReviewUnits(ollama.WithPass(ctx, "units"), p.llm, units, draws, deadline, log)
+		total.Merge(oc.Stats)
+		res.Comments = oc.Comments
+		res.SkippedCalls = oc.Skipped
+		tm.UnitsSkipped = oc.Skipped
+		tm.UnitsCalls = oc.Calls
+		if oc.Calls > 0 && oc.Reviewed == 0 {
+			return nil, errors.New("every call of the review failed")
+		}
+		log.Info("units pass", "units", oc.Units, "calls", oc.Calls, "draws", oc.Draws, "reviewed", oc.Reviewed, "findings", len(oc.Comments), "agreed", oc.Agreed, "took", time.Since(start).Round(time.Second))
 	}
 	tm.Units = time.Since(start)
-	tm.UnitsFound = countUnits(deepComments)
-	if p.DeepStop {
-		return &Outcome{Files: files, Scope: scope, Stats: total, Took: time.Since(start), Timing: tm, Deep: deepComments}, nil
-	}
-	finderStart := time.Now()
-	finder := budget - reserve
-	perPart := finder / time.Duration(len(groups))
-	skipped := 0
-	wholePass := len(p.Units) == 0 && !p.DeepOnly
-	wctx := ollama.WithPass(ctx, "whole")
-	for i, group := range groups {
-		if !wholePass {
-			break
-		}
-		partStart := time.Now()
-		if i > 0 && partStart.After(hard.Add(-reserve-20*time.Second)) {
-			skipped = len(groups) - i
-			log.Warn("no time left, skipping remaining parts", "reviewed", i, "skipped", skipped)
-			break
-		}
-		lim.Deadline = finderStart.Add(perPart * time.Duration(i+1))
-		if floor := partStart.Add(p.cfg.Review.PartTime.Duration); floor.After(lim.Deadline) {
-			lim.Deadline = floor
-		}
-		if last := hard.Add(-reserve); lim.Deadline.After(last) {
-			lim.Deadline = last
-		}
-		lim.Deadline = lim.Deadline.Add(-20 * time.Second)
-		lim.MustRead = mustRead(group, p.cfg.Review.Ignore, 6)
-		lim.Changed = review.ChangedSpans(group)
-		var symbols, siblings, checks string
-		if repo != nil {
-			sets := review.SiblingSets(ctx, repo, group)
-			var wg sync.WaitGroup
-			wg.Add(3)
-			go func() { defer wg.Done(); symbols = review.Symbols(ctx, repo, group) }()
-			go func() { defer wg.Done(); siblings = review.Siblings(ctx, repo, group, sets) }()
-			var timing string
-			go func() { defer wg.Done(); checks, timing = review.Checks(ctx, repo, group, sets) }()
-			wg.Wait()
-			log.Debug("checks", "part", i+1, "bytes", len(checks), "took", timing)
-		}
-		prompt := review.BuildPrompt(review.Input{
-			Repo:         repoCfg.Name,
-			Pull:         pull,
-			Guidance:     guidance,
-			Scope:        scope,
-			Layout:       layout,
-			Symbols:      symbols,
-			Siblings:     siblings,
-			Dependencies: dependencies,
-			Checks:       checks,
-			Files:        group,
-			AllFiles:     promptPaths,
-			Ignore:       p.cfg.Review.Ignore,
-			MaxBytes:     p.cfg.Review.MaxDiffBytes,
-		})
-		log.Debug("prompt built", "part", i+1, "of", len(groups), "files", len(prompt.Shown), "bytes", len(prompt.Text))
-		var res *review.Result
-		var st review.Stats
-		if repo != nil {
-			res, st, err = review.RunAgent(wctx, p.llm, repo, review.SystemPrompt, prompt.Text, lim, log.With("part", i+1))
-		} else {
-			var raw json.RawMessage
-			raw, st, err = review.RunSingle(wctx, p.llm, review.SystemPrompt, prompt.Text, review.Schema)
-			if err == nil {
-				res, err = review.ParseResult(raw)
-			}
-		}
-		if err != nil {
-			total.Merge(st)
-			log.Warn("part failed, continuing without it", "part", i+1, "of", len(groups), "err", err)
-			continue
-		}
-		total.Merge(st)
-		log.Info("part reviewed", "part", i+1, "of", len(groups), "verdict", res.Verdict, "findings", len(res.Comments), "rounds", st.Rounds, "tool_calls", st.ToolCalls, "took", st.Duration.Round(time.Second))
-		parts = append(parts, res)
-	}
-	if len(parts) == 0 && wholePass {
-		return nil, errors.New("every part of the review failed")
-	}
-	tm.Whole = time.Since(finderStart)
-	tm.PartsSkipped = skipped
-	res := review.Merge(parts)
-	for i := range res.Comments {
-		res.Comments[i].Source = "whole"
-	}
-	res.SkippedParts = skipped
-	var rejected []review.Comment
-	adjusted := false
-
-	if len(deepComments) > 0 {
-		var added int
-		res.Comments, added = review.AddComments(res.Comments, deepComments)
-		log.Info("deep pass findings merged", "findings", len(deepComments), "added", added)
-	}
+	tm.UnitsFound = len(res.Comments)
 
 	stageStart := time.Now()
-	if repo != nil && (p.cfg.Review.Rules == nil || *p.cfg.Review.Rules) && time.Now().Before(hard.Add(-reserve/2)) {
-		docs := repoInstructions
+	violations := 0
+	if (p.cfg.Review.Rules == nil || *p.cfg.Review.Rules) && time.Now().Before(hard.Add(-time.Minute)) {
+		docs := review.RepoInstructions(ctx, repo, repo.Base(), changed)
 		if strings.TrimSpace(repoCfg.Instructions) != "" {
 			docs = append([]review.Instruction{{Source: "review guidance for this repository", Text: repoCfg.Instructions}}, docs...)
 		}
-		violations, st, err := review.Rules(ollama.WithPass(ctx, "rules"), p.llm, docs, promptFiles, p.cfg.Review.Ignore)
+		if strings.TrimSpace(p.cfg.Instructions) != "" {
+			docs = append([]review.Instruction{{Source: "review guidance", Text: p.cfg.Instructions}}, docs...)
+		}
+		found, st, err := review.Rules(ollama.WithPass(ctx, "rules"), p.llm, docs, promptFiles, p.cfg.Review.Ignore)
 		total.Merge(st)
 		if err != nil {
 			log.Warn("rule check failed", "err", err)
 		}
-		var added int
-		res.Comments, added = review.AddViolations(res.Comments, violations)
+		res.Comments, violations = review.AddViolations(res.Comments, found)
 		if len(docs) > 0 {
-			log.Info("rule check", "documents", len(docs), "violations", len(violations), "added", added, "took", st.Duration.Round(time.Second))
-		}
-	}
-
-	for i := range res.Comments {
-		if res.Comments[i].Source == "" {
-			res.Comments[i].Source = "rules"
+			log.Info("rule check", "documents", len(docs), "violations", len(found), "added", violations, "took", st.Duration.Round(time.Second))
 		}
 	}
 	tm.Rules = time.Since(stageStart)
 
+	var rejected []review.Comment
 	if len(res.Comments) > 0 {
-		var reader review.Repo
-		if repo != nil {
-			reader = repo
-		}
-		kept, dropped := review.Anchor(ctx, reader, files, res.Comments, log)
-		res.Comments = kept
-		rejected = append(rejected, dropped...)
+		res.Comments, rejected = review.Anchor(ctx, repo, files, res.Comments, log)
 	}
-
-	stageStart = time.Now()
-	tm.TriageIn = len(res.Comments)
-	if p.cfg.Review.Triage != nil && *p.cfg.Review.Triage && len(res.Comments) > 0 {
-		t, st, err := review.Triage(ollama.WithPass(ctx, "triage"), p.llm, header, res.Comments)
-		total.Merge(st)
-		if err != nil {
-			log.Warn("triage failed, keeping all findings", "err", err)
-		}
-		for i, c := range t.Dropped {
-			log.Info("triage dropped finding", "path", c.Path, "line", c.Line, "severity", c.Severity, "reason", t.Reasons[i])
-		}
-		log.Info("triaged", "kept", len(t.Kept), "dropped", len(t.Dropped), "rerated", t.Rerated, "reworded", t.Reworded, "took", st.Duration.Round(time.Second))
-		res.Comments = t.Kept
-		rejected = append(rejected, t.Dropped...)
-	}
-
-	tm.Triage = time.Since(stageStart)
-	tm.UnitsAfterTri = countUnits(res.Comments)
-	stageStart = time.Now()
-	tm.VerifyIn = len(res.Comments)
-	vctx := ollama.WithPass(ctx, "verify")
-	if repo != nil && p.cfg.Review.Verify != nil && *p.cfg.Review.Verify {
-		fileDiffs := map[string]string{}
-		for _, f := range files {
-			fileDiffs[f.Path] = f.Render()
-		}
-		changed := review.ChangedSpans(files)
-		var kept []review.Comment
-		unverified := 0
-		verifyDeadline := finderStart.Add(budget)
-		if floor := time.Now().Add(reserve); floor.After(verifyDeadline) {
-			verifyDeadline = floor
-		}
-		if verifyDeadline.After(hard) {
-			verifyDeadline = hard
-		}
-		verifyDeadline = verifyDeadline.Add(-20 * time.Second)
-		review.SortBySeverity(res.Comments)
-		for _, c := range res.Comments {
-			if time.Now().After(verifyDeadline) {
-				log.Warn("no time left to verify, posting as unverified", "path", c.Path, "line", c.Line, "severity", c.Severity, "title", c.Title)
-				c.Unverified = true
-				kept = append(kept, c)
-				unverified++
-				continue
-			}
-			v, st, err := review.VerifyFinding(vctx, p.llm, repo, header+"\n"+dependencies, c, fileDiffs[c.Path], review.Limits{MaxToolCalls: 12, MaxOutput: p.cfg.Review.MaxOutput / 2, MaxContext: maxContext, Deadline: verifyDeadline, Changed: changed}, log.With("verify", c.Path))
-			total.Merge(st)
-			if err != nil {
-				log.Warn("verification failed, keeping finding", "path", c.Path, "line", c.Line, "err", err)
-				kept = append(kept, c)
-				continue
-			}
-			log.Info("verified finding", "path", c.Path, "line", c.Line, "was", c.Severity, "verdict", v.Verdict, "now", v.Severity, "basis", v.Basis, "reason", v.Reason, "took", st.Duration.Round(time.Second))
-			if v.Verdict == "rejected" {
-				rejected = append(rejected, c)
-				continue
-			}
-			if v.Verdict == "downgraded" || v.Severity != c.Severity {
-				adjusted = true
-				c.Severity = v.Severity
-				if strings.TrimSpace(v.Body) != "" {
-					c.Body = v.Body
-				}
-			}
-			kept = append(kept, c)
-		}
-		res.Comments = kept
-		if unverified > 0 {
-			res.Unverified = unverified
-		}
-	}
-
-	tm.Verify = time.Since(stageStart)
-	tm.Unverified = res.Unverified
-	tm.UnitsAfterVer = countUnits(res.Comments)
-	stageStart = time.Now()
-	if (len(parts) > 1 || len(rejected) > 0 || adjusted) && !p.DeepOnly {
-		raw, st, err := review.RunSingle(ollama.WithPass(ctx, "synthesis"), p.llm, review.SynthesisPrompt, review.SynthesisInput(header, parts, res.Comments, rejected), review.SynthesisSchema)
-		total.Merge(st)
-		if err != nil {
-			return nil, err
-		}
-		var syn struct {
-			Verdict string `json:"verdict"`
-			Summary string `json:"summary"`
-		}
-		if err := json.Unmarshal(raw, &syn); err != nil {
-			return nil, fmt.Errorf("synthesis output invalid: %w", err)
-		}
-		res.Verdict, res.Summary = syn.Verdict, syn.Summary
-	}
-	log.Info("review complete", "model", p.llm.Model(), "parts", len(parts), "findings", len(res.Comments), "rounds", total.Rounds, "tool_calls", total.ToolCalls, "context_tokens", total.PromptTokens, "output_tokens", total.OutputTokens, "model_time", total.Duration.Round(time.Second), "took", time.Since(start).Round(time.Second))
+	res.Summary = review.Summary(len(units), reviewable, len(res.Comments))
+	log.Info("review complete", "model", p.llm.Model(), "units", len(units), "findings", len(res.Comments), "context_tokens", total.PromptTokens, "output_tokens", total.OutputTokens, "model_time", total.Duration.Round(time.Second), "took", time.Since(start).Round(time.Second))
 
 	out := review.Render(res, files, scope, p.cfg.Review.MaxComments, p.botSlug, p.cfg.Label)
-	tm.Synthesis = time.Since(stageStart)
-	tm.PartsTimeForced = total.TimeForced
-	return &Outcome{Result: res, Output: out, Files: files, Scope: scope, Rejected: rejected, Stats: total, Parts: len(parts), Took: time.Since(start), DiffOnly: repo == nil, Timing: tm}, nil
+	return &Outcome{Result: res, Output: out, Files: files, Scope: scope, Rejected: rejected, Stats: total, Took: time.Since(start), Timing: tm}, nil
 }
 
 func (p *Poller) incrementalDiff(ctx context.Context, repo, from, to string) []*diff.File {

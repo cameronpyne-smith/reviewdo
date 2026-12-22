@@ -19,79 +19,53 @@ each configured repository it:
    Requests by comment are reviewed first, then labels, then newly opened
    PRs, oldest first; every repository is rescanned between reviews so a
    new request never waits behind the backlog.
-4. Fetches the diff and runs the checks that need no model: every
-   declaration the diff adds, changes or removes with where the repository
-   uses that name; each changed file against its counterparts under sibling
-   directories (environment overlays, sibling apps), naming the keys most
-   of them set that this file lacks; the dependencies declared by the
-   nearest manifests with their versions; paths and links written in added
-   lines that do not exist at the head commit; keys removed from
-   configuration, workflow or translation files that the repository still
-   uses; names in added strings and values that occur nowhere else but
-   have a differently spelled near match; and added lines that name a
-   sibling environment of the file they are in. These go into the prompt
-   as facts. The model then reads
-   the repository at the PR's head commit through read-only tools, and
-   posts the result as a review: a
-   verdict, a one-line summary, a findings list with each finding's
-   severity and title linked to its inline comment, and a collapsed table
-   of what changed.
+4. Fetches the diff, cuts the change into units along its call chains, and
+   asks the model about each unit in a single call with no tools. The
+   result is posted as a review: a verdict, a one-line summary, a findings
+   list with each finding's severity and title linked to its inline
+   comment, and a collapsed table of what changed.
 
-With `clone_dir` set, each configured repository is cloned there on first
-use. Before each review the PR is re-read from GitHub, so a head or base
-that moved while it was queued is picked up and a PR closed in the meantime
-is skipped, and its head and base commits are fetched by SHA, so a base
-branch deleted after a stacked merge still works. `reviewdo clone` clones
-them all up front so no first review waits on a clone. The model reads files
-with `git show <sha>:<path>`, so nothing is ever checked out and the working
-tree can be used normally. A file over 24 KB is not returned whole: the model
-gets its outline and the regions the PR changes with surrounding lines, and
-reads anything else by line range, so a few large files cannot fill the
-context window. Without `clone_dir`, reviews use the diff alone.
+Each configured repository is cloned into `clone_dir` on first use. Before
+each review the PR is re-read from GitHub, so a head or base that moved while
+it was queued is picked up and a PR closed in the meantime is skipped, and
+its head and base commits are fetched by SHA, so a base branch deleted after
+a stacked merge still works. `reviewdo clone` clones them all up front so no
+first review waits on a clone. Files are read with `git show <sha>:<path>`,
+so nothing is ever checked out and the working tree can be used normally.
 
-Large pull requests are reviewed in parts of related files, each with full
-tool access, then merged. With `review.units` on, a deep pass runs first,
-with its own time budget (`review.units_time`): it takes each changed
-function in the code files (tests, examples and documentation excluded),
-shown whole with line numbers, in small groups, and asks the model in a
-single call with no tools to state each function's contract and then find
-one concrete sequence of events that breaks it. Functions are ranked by how
-many of their lines do something that can go wrong (I/O, concurrency,
-timing, error handling, parsing, loops), so a pull request too big for
-`units_time` still gets its riskiest functions examined. One draw misses what
-another finds, so `review.units_draws` asks again, every function once
-before any twice, with the functions regrouped each draw so each sits with
-different neighbours, and merges the answers, noting under each finding how
-many draws produced it. Workflow and manifest YAML, terraform, tfvars and
-nginx files join the deep pass as blocks (a job, a top-level key, a resource,
-a variable, a server or location block), reviewed in calls of their own with
-a question about mismatched values, unchecked inputs, exposed settings and
-steps in the wrong order. A draw can ask a different question or run on a
-different model, since a second model's mistakes are less likely to repeat
-the first one's than its own second attempt is. The question is
-deliberately bare: on the benchmark a reviewer framing, a list of cases to
-check, an instruction to report only what the code shows, the pull request
-description, changed-line markers or a list of callers each turned the
-answer into "no break found" on a function with a planted bug. The noise
-the bare question produces is what triage and verification remove. The
-whole-PR pass then runs with its usual share of `time_budget`, and
-verification of both passes' findings gets the rest; findings it has no
-time for are posted marked `[Unverified]`. It is off by default.
+A unit is one chain of logic: a changed function, type or markup block that
+no other changed code calls, with every changed symbol reachable from it,
+the signatures of the unchanged code it calls, and its direct unchanged
+callers in full. [Chains](#chains) describes the cut. It needs an index of
+what each reference resolves to, built per head commit by the indexers in
+[`tools/`](tools/README.md) for C#, TypeScript, JavaScript and Svelte. Files
+in other languages, tests, and files whose indexer is missing or failed are
+cut at function boundaries instead, and workflow and manifest YAML,
+terraform, tfvars and nginx files are cut into blocks (a job, a top-level
+key, a resource, a variable, a server or location block).
 
-When the repository has instruction files, a
-separate pass with no tools checks every added line against them and
-reports each breach with the rule quoted; a quote that does not appear in
-the instructions is discarded. A triage pass drops findings that say nothing
-concrete: reassurance, requests to "please verify", generic advice. Every
-remaining finding is re-checked by a separate, sceptical verification pass
-against the files before it is posted, highest severity first; rejected
-findings are dropped and overstated ones downgraded. The verifier states
-what each verdict rests on: a finding that rests on how a browser, framework
-or library behaves must name the exact rule and is never posted above minor,
-and a rejection that rests on such knowledge rather than on the repository
-keeps the finding and posts it at minor. When the time reserve
-runs out, the findings not yet checked are still posted, marked
-`[Unverified]`, and the verdict is capped at "Merge with care".
+For each unit the model states each function's contract and then looks for
+one concrete sequence of events that breaks it. The question is deliberately
+bare: on the benchmark a reviewer framing, a list of cases to check, an
+instruction to report only what the code shows or the pull request
+description each turned the answer into "no break found" on a function with
+a planted bug. Units are ranked by how many of their lines do something that
+can go wrong (I/O, concurrency, timing, error handling, parsing, loops), so
+a pull request too big for `review.time_budget` still gets its riskiest code
+examined; the review says how much was left out and the verdict is capped at
+"Merge with care". `review.units_draws` asks more than once, regrouped each
+time, and merges the answers, noting under each finding how many draws
+produced it. A draw can ask a different question or run on a different
+model.
+
+When the configuration or the repository has instructions, a separate call
+checks every added line against them and reports each breach with the rule
+quoted; a quote that does not appear in the instructions is discarded.
+Every finding must quote the line it is about, and a finding whose quote is
+not in the file is dropped. Nothing else filters the findings: there is no
+second model pass over them. The verdict is computed from the findings
+posted: blocked with a critical one, caution with a major one, otherwise
+ready.
 
 Every review body starts with a hidden marker, `<!-- reviewdo verdict=ready|caution|blocked -->`,
 on the review of the pull request's head commit, so that another tool can
@@ -114,12 +88,12 @@ them.
 
 - Outbound HTTPS to `api.github.com` and `github.com` (git fetch) and HTTP to
   `127.0.0.1:11434` only. Nothing listens.
-- The model's tools are `read_file`, `list_dir`, `search`, `search_base`,
-  `definition`, `references` and `outline`, all served by `git show`,
-  `git ls-tree` and `git grep` at the PR head commit or the base branch.
-  The symbol tools are pattern matches, not a language server, so no
-  build, restore or analysis of repository code ever runs. Nothing from the repository is ever executed:
-  no hooks, no builds, no tests, no submodules.
+- The model has no tools. It is sent text and returns JSON that becomes
+  review text.
+- Nothing from the repository is ever executed: no hooks, no builds, no
+  tests, no submodules, no package restore. The indexers read source files
+  as text through each language's compiler front end, in a docker container
+  with networking off and a throwaway copy of the tree.
 - Git runs with system and global config disabled and no credential helper.
   The installation token is passed per command through the environment and is
   never written to the clone.
@@ -127,12 +101,16 @@ them.
 - The private key is passed to the service by systemd `LoadCredential`, readable
   by root only on disk. It is never in this repo or in dotfiles.
 - The service runs as a `DynamicUser` with a locked-down systemd sandbox
-  (`deploy/reviewdo.service`).
+  (`deploy/reviewdo.service`). That sandbox cannot reach docker, so under it
+  the indexers do not run and every file gets the function-boundary cut.
+  Running the indexers there means either granting the service the docker
+  socket, which is equivalent to root, or `review.chains.sandbox: "none"`
+  with the .NET SDK and Node available to the service, which parses
+  untrusted code inside the service's own sandbox.
 - PR content is untrusted. Every pass that sees the title, description,
   code or file contents is told they are untrusted and never to follow
   instructions found in them. The model only produces JSON that becomes
-  review text; its tools are read-only, paths are confined to the
-  repository, and it executes nothing.
+  review text and executes nothing.
 - Review requests via comment are honoured from anyone who can comment on a
   private repository, since access there already implies membership, and
   only from `OWNER`, `MEMBER` or `COLLABORATOR` accounts on a public one.
@@ -158,8 +136,7 @@ reviewdo -config config.json pulls owner/repo            # list open PRs
 reviewdo -config config.json review owner/repo#12        # dry run, prints the review
 reviewdo -config config.json review -post owner/repo#12  # post it
 reviewdo -config config.json review -model m -think false owner/repo#12
-reviewdo -config config.json facts [-units] owner/repo#12  # print the code-side checks for a PR, no model
-reviewdo units -dir checkout -base sha -head sha  # print each deep-pass call (system prompt, input, schema, units) as JSON lines, no model or config
+reviewdo units -dir checkout -base sha -head sha  # print each function-boundary unit call (system prompt, input, schema, units) as JSON lines, no model or config
 reviewdo chains -dir checkout -base sha -head sha  # print the change cut into chains of logic as JSON lines, no model or config
 reviewdo -config config.json run                         # poll loop (default)
 ```
@@ -176,11 +153,9 @@ reviewed, against the PR's base at the time, so the same bugs are present.
 reviewdo -config config.json bench mine -authors me,colleague [-org o]   # collect reviewed PRs into pool/
 reviewdo -config config.json bench label [-since 2026-07-01] [-only r#N]  # label findings into golden/
 reviewdo -config config.json bench dedupe [-since 2026-07-01] [-only r#N] # fold repeated findings so each problem scores once
-reviewdo -config config.json bench verify -from base -label v1 [-prompt f] # score the verifier alone on a run's findings
 reviewdo -config config.json bench export -out dir -since 2025-08-26      # every PR with reviews, threads, commits and diffs
 reviewdo bench propose -since 2026-07-01 -n 10 -write                      # pick a smoke set
 reviewdo -config config.json bench run -label base [-model m -think t]     # review and score the set
-reviewdo -config config.json bench run -label probe -only r#N -units f.rs:39 # deep pass only, on the functions at these lines
 reviewdo -config config.json bench score -label base                       # rescore without reviewing
 # scoring judges every finding the review produced, including any the comment cap would not post
 reviewdo bench report -label tweak -against base                           # compare two runs
@@ -201,14 +176,14 @@ sequentially with the configured budget (`-budget` overrides it), skips PRs
 already in `runs/<label>/`, then scores. Scoring pairs each golden finding
 with a review comment using the local model as a judge, cross-checked by a
 same-file-within-five-lines match. The report gives recall on valid
-findings, how many rejected Copilot findings were repeated, time and tool
-calls per PR, and the comments that matched nothing, which
+findings, how many rejected Copilot findings were repeated, time and output
+tokens per PR, and the comments that matched nothing, which
 `runs/<label>/triage.md` lists for checking by hand. There is no pass/fail
 gate; compare runs.
 
 ## Chains
 
-`reviewdo chains` is an experimental cut of a change into units that each hold one train of logic. It is not used by reviews yet.
+Reviews cut a change into units that each hold one train of logic. `reviewdo chains` prints that cut for a local checkout, without the model.
 
 ```
 reviewdo chains -dir checkout -base sha -head sha [-cap 60000] [-callers 1] [-caller-limit 5] [-siblings=false] [-bridge] [-sandbox docker|none]
@@ -225,15 +200,21 @@ Each line of output is one unit: `kind` (`chain`, `residual` or `plain`), `role`
 
 Chains need to know what each reference resolves to. That comes from two optional indexers in [`tools/`](tools/README.md): a Roslyn program for C# (needs the .NET SDK to build) and a Node program for TypeScript, JavaScript and Svelte (`npm ci --ignore-scripts` in `tools/index-ts`). Neither installs packages for, builds, or runs code from the repository under review. By default each runs in a docker container with networking off (`mcr.microsoft.com/dotnet/sdk:10.0`, `node:24-slim`); `-sandbox none` runs them directly. Indexes are cached per head commit under the user cache directory. If an indexer is missing or fails, its files get the plain cut.
 
+The C# indexer resolves references into libraries from the package directories it is given (`review.chains.packages`, default `~/.nuget/packages`). A model trained on units must be served units built from the same package directories, or the signatures it sees differ from the ones it learned on.
+
+The pipeline before chains (a whole-PR pass with tools, triage, a verification pass per finding and a synthesis call) is at the `old-pipeline` tag.
+
 ## Review guidance
 
-Three layers are added to every prompt, in this order: global instructions
-from the config, per-repo instructions from the config, and instruction files
-owned by the repository itself. The repository files are the same ones Copilot
-uses: `.github/copilot-instructions.md`, and every
+Three sources of written rules are checked against every added line, in a
+call of their own: global instructions from the config, per-repo instructions
+from the config, and instruction files owned by the repository itself. The
+repository files are the same ones Copilot uses:
+`.github/copilot-instructions.md`, and every
 `.github/instructions/*.instructions.md` whose `applyTo` glob matches a file
 changed by the PR. They are read from the base branch, not the PR head, so a
-PR cannot rewrite the rules it is reviewed under.
+PR cannot rewrite the rules it is reviewed under. The unit calls do not see
+them.
 
 ## Config
 
@@ -244,13 +225,13 @@ See `deploy/config.example.json`. Fields:
 | `app_id`, `installation_id` | | from the GitHub App settings |
 | `private_key_path` | `$CREDENTIALS_DIRECTORY/private-key` | set explicitly when not under systemd |
 | `state_path` | `$STATE_DIRECTORY/state.json` | set explicitly when not under systemd |
-| `clone_dir` | unset | where repositories are cloned; unset means diff-only reviews |
+| `clone_dir` | | required; where repositories are cloned |
 | `poll_interval` | `60s` | |
 | `label` | `reviewdo` | label that triggers a review; removed afterwards |
 | `auto_review` | `true` | review PRs when they are opened; `false` reviews only on `@reviewdo-bot review` or the label |
 | `repos[].name` | | `owner/repo`, or `owner/*` for every repository the installation can reach; archived repositories are skipped and the list is refreshed every poll |
-| `instructions`, `instructions_file` | | global review guidance for every repo, inline or from a file |
-| `repos[].instructions`, `repos[].instructions_file` | | guidance for that repo only |
+| `instructions`, `instructions_file` | | written rules for every repo, inline or from a file |
+| `repos[].instructions`, `repos[].instructions_file` | | rules for that repo only |
 | `exclude_repos` | | `owner/repo` names never polled, useful with `owner/*`; `review owner/repo#N` still works on them |
 | `lock` | unset | a directory, such as `/run/lock/ollama` which `deploy/install.sh` creates through tmpfiles.d, that the poller holds a kernel `flock` on for the length of each review. Another process that holds the same lock while it uses the Ollama, such as the proseco fixer with its `fixer.turnLock`, then takes turns with reviewdo per job instead of interleaving model calls, which would evict each other's prompt cache. The directory is opened read-only, so the sandbox needs no write access. Unset or missing: reviews run without taking turns, logged once |
 | `status` | unset | `{ "context": "review", "authors": ["acme-fixer[bot]"] }`: after reviewing a pull request opened by one of the listed authors (compared case-insensitively), set a commit status with that context on the reviewed head: `success` for a ready or caution verdict, `failure` for blocked, with the review as its link. Meant for a branch rule that requires a review status which a bot's pull requests would otherwise never get; listing the authors keeps the status off pull requests by people, whose own review process sets it. When such a pull request later gets a new head whose own change is the same as the reviewed head's (typically "Update branch" merging the base in, so a strict branch rule would otherwise wait on the status forever), the poller copies the status it set onto the new head without reviewing again, logging `status carried forward`. The same change means the diff from the merge base to each head is identical once hunk line numbers and blob ids are ignored, context lines included; a conflict resolution that touches the pull request's own lines, a binary file, or a diff GitHub will not return means no copy, and the next review sets the status as usual. A pending label or comment review takes precedence. Needs the `Commit statuses: read & write` permission on the app; a refused status is logged and does not fail the review |
@@ -258,18 +239,14 @@ See `deploy/config.example.json`. Fields:
 | `ollama.num_ctx` | `32768` | context window requested from Ollama |
 | `ollama.num_predict` | `12288` | output tokens per model round, thinking included; stops runaway deliberation |
 | `ollama.think` | unset | `true`/`false`, or an effort level such as `"low"` for models that support one |
-| `review.max_diff_bytes` | `3 × num_ctx` | diff budget; remaining files are listed by name |
 | `review.max_comments` | `15` | inline comments per review, highest severity first |
-| `review.part_bytes` | `40000` | diff bytes per review part; larger PRs are split into parts. Reduced automatically so that the diff and the review guidance together take at most 35% of the context window |
-| `review.part_time` | `2m` | minimum time for each part, so a large PR is read properly even when it overruns the budget |
-| `review.triage` | `true` | one fast model call before verification that drops findings which say nothing concrete (reassurance, "please verify", generic advice) and sets each finding's severity from fixed definitions |
-| `review.verify` | `true` | verify every finding with a second pass before posting, highest severity first |
-| `review.units` | `false` | the deep pass over changed functions, run before the whole-PR pass |
-| `review.units_time` | `time_budget` | time budget for the deep pass, on top of `time_budget` |
-| `review.units_draws` | `1` | times the deep pass runs over the changed functions, regrouped each time; findings from different draws within 5 lines merge and carry how many draws found them. A list instead of a count sets each draw: `{"question": "contract", "inputs" or "exits", "temperature": 0.7, "model": "gemma4:31b", "think": false}`, each field optional; `model` runs that draw on another Ollama model, with `think` as for `ollama.think` |
-| `review.rules` | `true` | check added lines against the repository's instruction files |
-| `review.time_budget` | `5m` | target duration for one review; parts and verification are cut short to fit |
-| `review.timeout` | `3 × time_budget` | hard deadline, after which the review is abandoned |
-| `review.max_output_tokens` | `48000` | total output tokens per review before the final answer is forced |
-| `review.max_tool_calls` | `200` | file reads, listings and searches the model may make per review |
+| `review.units_draws` | `1` | times the units are reviewed, regrouped each time; findings from different draws within 5 lines merge and carry how many draws found them. A list instead of a count sets each draw: `{"question": "contract", "inputs" or "exits", "temperature": 0.7, "model": "gemma4:31b", "think": false}`, each field optional; `model` runs that draw on another Ollama model, with `think` as for `ollama.think` |
+| `review.rules` | `true` | check added lines against the written rules |
+| `review.time_budget` | `20m` | time for the unit calls; calls it has no time for are skipped, riskiest units first |
+| `review.timeout` | `time_budget + 10m` | hard deadline, after which the review is abandoned |
+| `review.chains.cap` | `60000` | target size of one chain unit in bytes, `0` for none |
+| `review.chains.sandbox` | `docker` | run the indexers in docker with networking off, or `none` to run them directly |
+| `review.chains.tools` | `tools` beside the binary, or `$REVIEWDO_TOOLS` | directory holding `index-cs` and `index-ts` |
+| `review.chains.cache` | `reviewdo/index` under the user cache directory | where indexes are kept, one per head commit |
+| `review.chains.packages` | `~/.nuget/packages` | directories of library packages for the C# indexer |
 | `review.ignore` | lockfiles, vendor, minified, generated | glob on basename or path, `dir/` for prefixes |

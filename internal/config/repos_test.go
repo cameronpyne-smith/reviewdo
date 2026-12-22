@@ -3,7 +3,9 @@ package config
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveWildcard(t *testing.T) {
@@ -55,5 +57,29 @@ func TestStatusAppliesToListedAuthorsOnly(t *testing.T) {
 	}
 	if s.Applies("ana") {
 		t.Error("an unlisted author should not apply")
+	}
+}
+
+func TestReviewDefaults(t *testing.T) {
+	c := &Config{}
+	if err := c.applyDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	r := c.Review
+	if r.TimeBudget.Duration != 20*time.Minute || r.Timeout.Duration != 30*time.Minute || r.MaxComments != 15 || r.Chains.Sandbox != "docker" || len(r.UnitsDraws) != 1 {
+		t.Errorf("defaults: %+v", r)
+	}
+	c = &Config{Review: Review{Chains: Chains{Sandbox: "podman"}}}
+	if err := c.applyDefaults(); err == nil {
+		t.Errorf("unknown sandbox should fail")
+	}
+}
+
+func TestOldReviewSettingsAreRejected(t *testing.T) {
+	var c Config
+	dec := json.NewDecoder(strings.NewReader(`{"review":{"verify":true}}`))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err == nil {
+		t.Errorf("a setting of the removed verification stage should not parse")
 	}
 }

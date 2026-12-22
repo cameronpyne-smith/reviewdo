@@ -649,25 +649,6 @@ func UnitCalls(units []*unit, spec DrawSpec) []UnitCall {
 	return out
 }
 
-func DescribeUnits(units []*unit, calls [][]*unit) string {
-	if len(units) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Units for the deep pass, %d in %d calls:\n", len(units), len(calls))
-	for i, call := range calls {
-		size := 0
-		for _, u := range call {
-			size += u.size()
-		}
-		fmt.Fprintf(&b, "call %d (%d KB):\n", i+1, (size+512)>>10)
-		for _, u := range call {
-			fmt.Fprintf(&b, "  - %s: risk %d, %d changed lines, %d bytes\n", u.label(), u.risk, u.changed, len(u.text))
-		}
-	}
-	return b.String()
-}
-
 type unitResult struct {
 	Contracts []struct {
 		Path     string `json:"path"`
@@ -748,7 +729,7 @@ draws:
 		}
 		for i, call := range calls {
 			if ctx.Err() != nil || time.Now().After(deadline) {
-				log.Warn("no time left for the deep pass, skipping the remaining calls", "draw", d, "reviewed", i, "skipped", len(calls)-i)
+				log.Warn("no time left, skipping the remaining calls", "draw", d, "reviewed", i, "skipped", len(calls)-i)
 				oc.Skipped = len(calls) - i
 				break draws
 			}
@@ -764,7 +745,7 @@ draws:
 				oc.Reviewed++
 			}
 			if err != nil {
-				log.Warn("deep pass call failed", "draw", d, "units", names, "err", err)
+				log.Warn("units call failed", "draw", d, "units", names, "err", err)
 				continue
 			}
 			for _, u := range call {
@@ -833,23 +814,4 @@ func unitOf(call []*unit, c Comment) *unit {
 		}
 	}
 	return call[0]
-}
-
-func AddComments(comments, more []Comment) ([]Comment, int) {
-	added := 0
-	for _, m := range more {
-		dup := false
-		for _, c := range comments {
-			if c.Path == m.Path && abs(c.Line-m.Line) <= 2 {
-				dup = true
-				break
-			}
-		}
-		if dup {
-			continue
-		}
-		comments = append(comments, m)
-		added++
-	}
-	return comments, added
 }

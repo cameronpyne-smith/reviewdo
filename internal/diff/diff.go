@@ -3,7 +3,6 @@ package diff
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"path"
 	"strconv"
 	"strings"
@@ -197,37 +196,6 @@ func Ignored(p string, patterns []string) bool {
 		}
 	}
 	return false
-}
-
-func (f *File) Render() string {
-	var b strings.Builder
-	b.WriteString("### ")
-	b.WriteString(f.Path)
-	switch {
-	case f.Added:
-		b.WriteString(" (new file)")
-	case f.Deleted:
-		b.WriteString(" (deleted)")
-	case f.Renamed:
-		fmt.Fprintf(&b, " (renamed from %s)", f.OldPath)
-	}
-	b.WriteString("\n")
-	if f.Binary {
-		b.WriteString("(binary)\n")
-		return b.String()
-	}
-	for _, h := range f.Hunks {
-		b.WriteString(h.Header)
-		b.WriteString("\n")
-		for _, l := range h.Lines {
-			if l.NewNo > 0 {
-				fmt.Fprintf(&b, "%5d %c %s\n", l.NewNo, l.Kind, l.Text)
-			} else {
-				fmt.Fprintf(&b, "      %c %s\n", l.Kind, l.Text)
-			}
-		}
-	}
-	return b.String()
 }
 
 func Fingerprint(data []byte) (string, bool) {

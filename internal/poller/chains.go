@@ -15,7 +15,7 @@ type ChainSettings struct {
 	Indexer chains.Indexer
 }
 
-func (c *ChainSettings) units(ctx context.Context, repo *gitrepo.Repo, files []*diff.File, ignore []string, log *slog.Logger) []*review.Unit {
+func (c ChainSettings) units(ctx context.Context, repo *gitrepo.Repo, files []*diff.File, ignore []string, log *slog.Logger) []*review.Unit {
 	var kept []*diff.File
 	var paths []string
 	for _, f := range files {

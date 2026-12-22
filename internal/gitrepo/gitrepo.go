@@ -20,9 +20,6 @@ const (
 	cloneTimeout = 15 * time.Minute
 	maxFileBytes = 4 << 20
 	maxListLines = 500
-	maxGrepLines = 120
-	maxGrepBytes = 12 << 10
-	maxGrepLine  = 400
 )
 
 type TokenFunc func(ctx context.Context) (string, error)
@@ -249,10 +246,6 @@ func (r *Repo) ReadFileAt(ctx context.Context, ref, p string) (string, error) {
 	return string(out), nil
 }
 
-func (r *Repo) ListDir(ctx context.Context, p string) (string, error) {
-	return r.ListDirAt(ctx, r.head, p)
-}
-
 func (r *Repo) ListDirAt(ctx context.Context, ref, p string) (string, error) {
 	cp, err := cleanPath(p)
 	if err != nil {
@@ -283,82 +276,6 @@ func (r *Repo) ListDirAt(ctx context.Context, ref, p string) (string, error) {
 		return "(empty)\n", nil
 	}
 	return b.String(), nil
-}
-
-func (r *Repo) Search(ctx context.Context, pattern, p string) (string, error) {
-	return r.SearchAt(ctx, r.head, pattern, p)
-}
-
-func (r *Repo) SearchBase(ctx context.Context, pattern, p string) (string, error) {
-	return r.SearchAt(ctx, r.base, pattern, p)
-}
-
-func (r *Repo) SearchAt(ctx context.Context, ref, pattern, p string) (string, error) {
-	cp, err := cleanPath(p)
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(pattern) == "" {
-		return "", errors.New("pattern is required")
-	}
-	args := []string{"grep", "-n", "-I", "-E", "--max-count=50", "-e", pattern, ref}
-	if cp != "" {
-		args = append(args, "--", cp)
-	}
-	out, err := r.run(ctx, args...)
-	if err != nil {
-		if len(out) == 0 {
-			return "(no matches)\n", nil
-		}
-		return "", err
-	}
-	return formatGrep(string(out), ref+":"), nil
-}
-
-func (r *Repo) Grep(ctx context.Context, pattern string, max int) ([]string, error) {
-	if strings.TrimSpace(pattern) == "" {
-		return nil, errors.New("pattern is required")
-	}
-	out, err := r.run(ctx, "grep", "-n", "-I", "-E", "-e", pattern, r.head)
-	if err != nil {
-		if len(out) == 0 {
-			return nil, nil
-		}
-		return nil, err
-	}
-	prefix := r.head + ":"
-	var lines []string
-	for _, l := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-		if l == "" {
-			continue
-		}
-		if len(lines) >= max {
-			break
-		}
-		lines = append(lines, truncateLine(strings.TrimPrefix(l, prefix), maxGrepLine))
-	}
-	return lines, nil
-}
-
-func formatGrep(out, prefix string) string {
-	var b strings.Builder
-	n := 0
-	for _, l := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
-		if l == "" {
-			continue
-		}
-		if n >= maxGrepLines || b.Len() >= maxGrepBytes {
-			b.WriteString("[more matches omitted: narrow the pattern or path, or use references for a name]\n")
-			break
-		}
-		b.WriteString(truncateLine(strings.TrimPrefix(l, prefix), maxGrepLine))
-		b.WriteString("\n")
-		n++
-	}
-	if b.Len() == 0 {
-		return "(no matches)\n"
-	}
-	return b.String()
 }
 
 func (r *Repo) Diff(ctx context.Context) ([]byte, error) {

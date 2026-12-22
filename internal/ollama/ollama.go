@@ -58,18 +58,6 @@ func (c *Client) WithModel(model string, think any) *Client {
 	return &cp
 }
 
-func (c *Client) WithPredict(n int) *Client {
-	cp := *c
-	cp.numPredict = n
-	return &cp
-}
-
-func (c *Client) WithNumCtx(n int) *Client {
-	cp := *c
-	cp.numCtx = n
-	return &cp
-}
-
 func (c *Client) WithMinPredict(n int) *Client {
 	if c.numPredict >= n {
 		return c

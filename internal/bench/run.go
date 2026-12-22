@@ -38,53 +38,28 @@ type RunResult struct {
 	Commit       string         `json:"commit"`
 	Model        string         `json:"model"`
 	Error        string         `json:"error,omitempty"`
-	DiffOnly     bool           `json:"diff_only,omitempty"`
 	Verdict      string         `json:"verdict"`
 	Summary      string         `json:"summary"`
 	Body         string         `json:"body"`
 	Findings     []RunFinding   `json:"findings"`
 	Rejected     []RunFinding   `json:"rejected,omitempty"`
-	Unverified   int            `json:"unverified,omitempty"`
-	Parts        int            `json:"parts"`
-	Rounds       int            `json:"rounds"`
-	ToolCalls    int            `json:"tool_calls"`
 	PromptTokens int            `json:"prompt_tokens"`
 	OutputTokens int            `json:"output_tokens"`
 	Took         time.Duration  `json:"took"`
 	StartedAt    time.Time      `json:"started_at"`
-	Phase        string         `json:"phase,omitempty"`
 	Timing       *poller.Timing `json:"timing,omitempty"`
 	BudgetHit    bool           `json:"budget_hit,omitempty"`
 	Calls        []ollama.Call  `json:"calls,omitempty"`
-	Deep         []DeepFinding  `json:"deep,omitempty"`
-	UnitsPhase   *RunResult     `json:"units_phase,omitempty"`
-}
-
-type DeepFinding struct {
-	Path     string `json:"path"`
-	Line     int    `json:"line"`
-	Quote    string `json:"quote,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Severity string `json:"severity"`
-	Body     string `json:"body"`
-	Source   string `json:"source"`
-	Draws    int    `json:"draws,omitempty"`
-	OfDraws  int    `json:"of_draws,omitempty"`
-	First    int    `json:"first_draw,omitempty"`
 }
 
 func (r *RunResult) Ref() string { return fmt.Sprintf("%s#%d", r.Repo, r.Number) }
 
 type RunOptions struct {
-	Set       string
-	Label     string
-	Only      string
-	Units     []string
-	Budget    time.Duration
-	DeepOnly  bool
-	Phase     string
-	UnitsFrom string
-	Chains    *poller.ChainSettings
+	Set    string
+	Label  string
+	Only   string
+	Budget time.Duration
+	Chains poller.ChainSettings
 }
 
 func runPath(dir Dir, label, repo string, number int) string {
@@ -100,7 +75,7 @@ func Run(ctx context.Context, cfg *config.Config, gh *github.Client, llm *ollama
 	bcfg.CloneDir = filepath.Join(dir.Root, "clones")
 	if opt.Budget > 0 {
 		bcfg.Review.TimeBudget.Duration = opt.Budget
-		bcfg.Review.Timeout.Duration = 3 * opt.Budget
+		bcfg.Review.Timeout.Duration = opt.Budget + 10*time.Minute
 	}
 	if err := os.MkdirAll(filepath.Join(dir.RunsDir(), opt.Label), 0o755); err != nil {
 		return err
@@ -108,12 +83,8 @@ func Run(ctx context.Context, cfg *config.Config, gh *github.Client, llm *ollama
 	if err := os.WriteFile(filepath.Join(dir.RunsDir(), opt.Label, "set"), []byte(opt.Set+"\n"), 0o644); err != nil {
 		return err
 	}
-	p := poller.New(&bcfg, gh, llm, nil, false, slug, log)
-	p.Units = opt.Units
-	p.Chains = opt.Chains
+	p := poller.New(&bcfg, gh, llm, nil, false, slug, opt.Chains, log)
 	p.DryRun = true
-	p.DeepOnly = opt.DeepOnly
-	p.DeepStop = opt.Phase == "units"
 	for _, e := range set {
 		ref := fmt.Sprintf("%s#%d", e.Repo, e.Number)
 		if opt.Only != "" && ref != opt.Only {
@@ -128,22 +99,7 @@ func Run(ctx context.Context, cfg *config.Config, gh *github.Client, llm *ollama
 		if err != nil {
 			return fmt.Errorf("%s: golden: %w", ref, err)
 		}
-		var pre *RunResult
-		if opt.Phase == "rest" {
-			pre = &RunResult{}
-			if err := readJSON(runPath(dir, opt.UnitsFrom, e.Repo, e.Number), pre); err != nil {
-				return fmt.Errorf("%s: units phase: %w", ref, err)
-			}
-			if pre.Error != "" {
-				return fmt.Errorf("%s: units phase failed: %s", ref, pre.Error)
-			}
-			p.PreDeep = &poller.PreDeep{Comments: fromDeep(pre.Deep)}
-		}
 		res := runOne(ctx, p, &bcfg, gh, llm, g, log.With("pr", ref))
-		res.Phase = opt.Phase
-		if pre != nil {
-			mergeUnitsPhase(res, pre)
-		}
 		if err := writeJSON(out, res); err != nil {
 			return err
 		}
@@ -188,19 +144,12 @@ func runOne(ctx context.Context, p *poller.Poller, cfg *config.Config, gh *githu
 	res.Timing = &oc.Timing
 	res.BudgetHit = oc.Timing.BudgetHit()
 	res.OutputTokens = oc.Stats.OutputTokens
-	if p.DeepStop {
-		res.Verdict, res.Summary = "units-only", "units phase"
-		res.Deep = toDeep(oc.Deep)
-		return res
-	}
 	if oc.Empty {
 		res.Verdict, res.Summary = "empty", "nothing reviewable"
 		return res
 	}
-	res.DiffOnly = oc.DiffOnly
-	res.Verdict, res.Summary, res.Body = oc.Result.Verdict, oc.Result.Summary, oc.Output.Body
-	res.Parts, res.Rounds, res.ToolCalls = oc.Parts, oc.Stats.Rounds, oc.Stats.ToolCalls
-	res.PromptTokens, res.OutputTokens, res.Unverified = oc.Stats.PromptTokens, oc.Stats.OutputTokens, oc.Result.Unverified
+	res.Verdict, res.Summary, res.Body = review.ParseVerdict(oc.Output.Body), oc.Result.Summary, oc.Output.Body
+	res.PromptTokens = oc.Stats.PromptTokens
 	posted := map[string]bool{}
 	for _, e := range oc.Output.Entries {
 		posted[fmt.Sprintf("%s:%d", e.Path, e.Line)] = true
@@ -238,10 +187,8 @@ type PRScore struct {
 	Unjudged   int      `json:"unjudged,omitempty"`
 	Dropped    int      `json:"dropped"`
 	Took       string   `json:"took"`
-	ToolCalls  int      `json:"tool_calls"`
 	Output     int      `json:"output_tokens"`
 	Error      string   `json:"error,omitempty"`
-	DiffOnly   bool     `json:"diff_only,omitempty"`
 	Hits       []string `json:"hits,omitempty"`
 	Misses     []string `json:"misses,omitempty"`
 }
@@ -327,7 +274,7 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label, setName s
 		if err != nil {
 			return nil, err
 		}
-		ps := PRScore{Ref: r.Ref(), Error: r.Error, DiffOnly: r.DiffOnly, Took: r.Took.Round(time.Second).String(), ToolCalls: r.ToolCalls, Output: r.OutputTokens}
+		ps := PRScore{Ref: r.Ref(), Error: r.Error, Took: r.Took.Round(time.Second).String(), Output: r.OutputTokens}
 		reads, err := dir.LoadReads(r.Repo, r.Number)
 		if err != nil {
 			return nil, err
@@ -447,7 +394,6 @@ func ScoreRun(ctx context.Context, llm *ollama.Client, dir Dir, label, setName s
 		sc.Total.Unscored += ps.Unscored
 		sc.Total.Unjudged += ps.Unjudged
 		sc.Total.Dropped += ps.Dropped
-		sc.Total.ToolCalls += ps.ToolCalls
 		sc.Total.Output += ps.Output
 	}
 	var took time.Duration
@@ -476,16 +422,14 @@ func LoadScore(dir Dir, label string) (*Score, error) {
 
 func PrintScore(w io.Writer, sc *Score) {
 	fmt.Fprintf(w, "run %s  model %s  judge %s\n\n", sc.Label, sc.Model, sc.Judge)
-	fmt.Fprintf(w, "%-40s %5s %5s %5s %6s %6s %6s %5s %8s %6s\n", "pr", "valid", "hit", "det", "inval", "repro", "posted", "unmat", "took", "tools")
+	fmt.Fprintf(w, "%-40s %5s %5s %5s %6s %6s %6s %5s %8s %6s\n", "pr", "valid", "hit", "det", "inval", "repro", "posted", "unmat", "took", "tokens")
 	rows := append(append([]PRScore{}, sc.PRs...), sc.Total)
 	for _, p := range rows {
 		ref := p.Ref
 		if p.Error != "" {
 			ref += " (failed)"
-		} else if p.DiffOnly {
-			ref += " (diff only)"
 		}
-		fmt.Fprintf(w, "%-40s %5d %5d %5d %6d %6d %6d %5d %8s %6d\n", ref, p.Valid, p.Hit, p.HitDet, p.Invalid, p.Reproduced, p.Posted, p.Unmatched, p.Took, p.ToolCalls)
+		fmt.Fprintf(w, "%-40s %5d %5d %5d %6d %6d %6d %5d %8s %6d\n", ref, p.Valid, p.Hit, p.HitDet, p.Invalid, p.Reproduced, p.Posted, p.Unmatched, p.Took, p.Output)
 	}
 	if sc.Total.Valid > 0 {
 		fmt.Fprintf(w, "\nrecall %.0f%% (%d/%d valid findings)", 100*float64(sc.Total.Hit)/float64(sc.Total.Valid), sc.Total.Hit, sc.Total.Valid)
@@ -535,35 +479,4 @@ func abs(n int) int {
 		return -n
 	}
 	return n
-}
-
-func toDeep(cs []review.Comment) []DeepFinding {
-	var out []DeepFinding
-	for _, c := range cs {
-		out = append(out, DeepFinding{Path: c.Path, Line: c.Line, Quote: c.Quote, Title: c.Title, Severity: c.Severity, Body: c.Body, Source: c.Source, Draws: c.Draws, OfDraws: c.OfDraws, First: c.FirstDraw})
-	}
-	return out
-}
-
-func fromDeep(ds []DeepFinding) []review.Comment {
-	var out []review.Comment
-	for _, d := range ds {
-		out = append(out, review.Comment{Path: d.Path, Line: d.Line, Quote: d.Quote, Title: d.Title, Severity: d.Severity, Body: d.Body, Source: d.Source, Draws: d.Draws, OfDraws: d.OfDraws, FirstDraw: d.First})
-	}
-	return out
-}
-
-func mergeUnitsPhase(res, pre *RunResult) {
-	res.Calls = append(append([]ollama.Call{}, pre.Calls...), res.Calls...)
-	res.Took += pre.Took
-	res.OutputTokens += pre.OutputTokens
-	if res.Timing != nil && pre.Timing != nil {
-		res.Timing.Units = pre.Timing.Units
-		res.Timing.UnitsSkipped = pre.Timing.UnitsSkipped
-		res.Timing.UnitsCount, res.Timing.UnitsCalls = pre.Timing.UnitsCount, pre.Timing.UnitsCalls
-		res.Timing.UnitsFound = pre.Timing.UnitsFound
-		res.BudgetHit = res.Timing.BudgetHit()
-	}
-	pre.Calls, pre.Deep = nil, nil
-	res.UnitsPhase = pre
 }

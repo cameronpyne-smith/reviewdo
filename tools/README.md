@@ -1,13 +1,13 @@
 # Indexers
 
-`reviewdo chains` cuts a pull request into chains of logic. To do that it needs to know, for the head commit, which symbol each reference really points at. That comes from each language's own compiler, so it lives here as two optional programs outside the Go binary:
+Reviews cut a pull request into chains of logic. To do that reviewdo needs to know, for the head commit, which symbol each reference really points at. That comes from each language's own compiler, so it lives here as two optional programs outside the Go binary:
 
 | directory | language | built on |
 |---|---|---|
 | `index-cs` | C# | Roslyn, as shipped in the .NET SDK |
 | `index-ts` | TypeScript, JavaScript, Svelte | `scip-typescript` |
 
-Both write the same JSON file, described below. The Go code only reads that file. Without an index reviewdo falls back to the units it cuts today.
+Both write the same JSON file, described below. The Go code only reads that file. Without an index reviewdo cuts those files at function boundaries.
 
 ## Safety rules for an indexer
 

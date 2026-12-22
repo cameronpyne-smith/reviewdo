@@ -150,21 +150,21 @@ type Ollama struct {
 }
 
 type Review struct {
-	MaxDiffBytes int      `json:"max_diff_bytes"`
-	MaxComments  int      `json:"max_comments"`
-	MaxToolCalls int      `json:"max_tool_calls"`
-	MaxOutput    int      `json:"max_output_tokens"`
-	PartBytes    int      `json:"part_bytes"`
-	PartTime     Duration `json:"part_time"`
-	Triage       *bool    `json:"triage"`
-	Verify       *bool    `json:"verify"`
-	Rules        *bool    `json:"rules"`
-	Units        *bool    `json:"units"`
-	UnitsTime    Duration `json:"units_time"`
-	UnitsDraws   Draws    `json:"units_draws"`
-	TimeBudget   Duration `json:"time_budget"`
-	Timeout      Duration `json:"timeout"`
-	Ignore       []string `json:"ignore"`
+	MaxComments int      `json:"max_comments"`
+	Rules       *bool    `json:"rules"`
+	UnitsDraws  Draws    `json:"units_draws"`
+	TimeBudget  Duration `json:"time_budget"`
+	Timeout     Duration `json:"timeout"`
+	Ignore      []string `json:"ignore"`
+	Chains      Chains   `json:"chains"`
+}
+
+type Chains struct {
+	Cap      *int     `json:"cap"`
+	Sandbox  string   `json:"sandbox"`
+	Tools    string   `json:"tools"`
+	Cache    string   `json:"cache"`
+	Packages []string `json:"packages"`
 }
 
 var DefaultIgnore = []string{
@@ -223,37 +223,11 @@ func (c *Config) applyDefaults() error {
 	if c.Ollama.Timeout.Duration == 0 {
 		c.Ollama.Timeout.Duration = 20 * time.Minute
 	}
-	if c.Review.MaxDiffBytes == 0 {
-		c.Review.MaxDiffBytes = 3 * c.Ollama.NumCtx
-	}
 	if c.Review.MaxComments == 0 {
 		c.Review.MaxComments = 15
 	}
-	if c.Review.MaxToolCalls == 0 {
-		c.Review.MaxToolCalls = 200
-	}
-	if c.Review.MaxOutput == 0 {
-		c.Review.MaxOutput = 48000
-	}
-	if c.Review.PartBytes == 0 {
-		c.Review.PartBytes = 40000
-	}
-	if c.Review.PartTime.Duration == 0 {
-		c.Review.PartTime.Duration = 2 * time.Minute
-	}
-	if c.Review.Triage == nil {
-		v := true
-		c.Review.Triage = &v
-	}
-	if c.Review.Verify == nil {
-		v := true
-		c.Review.Verify = &v
-	}
 	if c.Review.TimeBudget.Duration == 0 {
-		c.Review.TimeBudget.Duration = 5 * time.Minute
-	}
-	if c.Review.UnitsTime.Duration == 0 {
-		c.Review.UnitsTime.Duration = c.Review.TimeBudget.Duration
+		c.Review.TimeBudget.Duration = 20 * time.Minute
 	}
 	if len(c.Review.UnitsDraws) == 0 {
 		c.Review.UnitsDraws = Draws{{}}
@@ -264,16 +238,30 @@ func (c *Config) applyDefaults() error {
 		}
 	}
 	if c.Review.Timeout.Duration == 0 {
-		c.Review.Timeout.Duration = 3 * c.Review.TimeBudget.Duration
+		c.Review.Timeout.Duration = c.Review.TimeBudget.Duration + 10*time.Minute
 	}
-	if strings.HasPrefix(c.CloneDir, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		c.CloneDir = filepath.Join(home, c.CloneDir[2:])
+	switch c.Review.Chains.Sandbox {
+	case "":
+		c.Review.Chains.Sandbox = "docker"
+	case "docker", "none":
+	default:
+		return fmt.Errorf("review.chains.sandbox must be docker or none, not %q", c.Review.Chains.Sandbox)
 	}
 	var err error
+	if c.CloneDir, err = expandHome(c.CloneDir); err != nil {
+		return err
+	}
+	if c.Review.Chains.Tools, err = expandHome(c.Review.Chains.Tools); err != nil {
+		return err
+	}
+	if c.Review.Chains.Cache, err = expandHome(c.Review.Chains.Cache); err != nil {
+		return err
+	}
+	for i := range c.Review.Chains.Packages {
+		if c.Review.Chains.Packages[i], err = expandHome(c.Review.Chains.Packages[i]); err != nil {
+			return err
+		}
+	}
 	if c.Instructions, err = withFile(c.Instructions, c.InstructionsFile); err != nil {
 		return err
 	}
@@ -296,16 +284,24 @@ func (c *Config) applyDefaults() error {
 	return nil
 }
 
+func expandHome(p string) (string, error) {
+	if !strings.HasPrefix(p, "~/") {
+		return p, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, p[2:]), nil
+}
+
 func withFile(inline, file string) (string, error) {
 	if file == "" {
 		return inline, nil
 	}
-	if strings.HasPrefix(file, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		file = filepath.Join(home, file[2:])
+	file, err := expandHome(file)
+	if err != nil {
+		return "", err
 	}
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -327,6 +323,9 @@ func (c *Config) validate() error {
 	}
 	if c.StatePath == "" {
 		errs = append(errs, errors.New("state_path is required (or run under systemd with StateDirectory=)"))
+	}
+	if c.CloneDir == "" {
+		errs = append(errs, errors.New("clone_dir is required"))
 	}
 	if len(c.Repos) == 0 {
 		errs = append(errs, errors.New("at least one repo is required"))

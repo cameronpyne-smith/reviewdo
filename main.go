@@ -39,9 +39,8 @@ Commands:
                            review one pull request and post it to GitHub
   review -model m -think v owner/repo#N
                            review with a different model or thinking setting
-  facts [-units] owner/repo#N  print the facts computed in code for a pull request, without the model
   units -dir checkout -base sha -head sha [-question contract|inputs|exits]
-                           print each deep-pass call for a local checkout as a line of JSON, without the model
+                           print each unit call for a local checkout as a line of JSON, without the model
   chains -dir checkout -base sha -head sha [-cap bytes] [-callers n] [-bridge] [-sandbox docker|none]
                            print the change cut into chains of logic as lines of JSON, without the model
 `
@@ -85,8 +84,6 @@ func main() {
 		err = showReviews(ctx, *cfgPath, args)
 	case "review":
 		err = reviewOne(ctx, *cfgPath, args, log)
-	case "facts":
-		err = showFacts(ctx, *cfgPath, args, log)
 	case "units":
 		err = exportUnits(ctx, args)
 	case "chains":
@@ -138,17 +135,18 @@ func run(ctx context.Context, cfgPath string, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("load state: %w", err)
 	}
+	cs, err := chainSettings(a.cfg)
+	if err != nil {
+		return err
+	}
 	log.Info("starting", "app", a.slug, "model", a.cfg.Ollama.Model, "repos", len(a.cfg.Repos), "interval", a.cfg.PollInterval.Duration, "state", a.cfg.StatePath)
-	return poller.New(a.cfg, a.gh, a.llm, st, !existed, a.slug, log).Run(ctx)
+	return poller.New(a.cfg, a.gh, a.llm, st, !existed, a.slug, cs, log).Run(ctx)
 }
 
 func cloneAll(ctx context.Context, cfgPath string, log *slog.Logger) error {
 	a, err := setup(ctx, cfgPath)
 	if err != nil {
 		return err
-	}
-	if a.cfg.CloneDir == "" {
-		return errors.New("clone_dir is not set")
 	}
 	store := &gitrepo.Store{Dir: a.cfg.CloneDir, Token: a.gh.Token}
 	repos := a.cfg.Repos
@@ -252,9 +250,7 @@ func check(ctx context.Context, cfgPath string) error {
 		problems = append(problems, fmt.Errorf("model %s not found", a.cfg.Ollama.Model))
 	}
 	fmt.Printf("state:          %s\n", a.cfg.StatePath)
-	if a.cfg.CloneDir == "" {
-		fmt.Printf("clone_dir:      not set, reviews use the diff only\n")
-	} else if _, err := exec.LookPath("git"); err != nil {
+	if _, err := exec.LookPath("git"); err != nil {
 		fmt.Printf("clone_dir:      %s but git is not installed\n", a.cfg.CloneDir)
 		problems = append(problems, errors.New("git not found"))
 	} else if err := os.MkdirAll(a.cfg.CloneDir, 0o755); err != nil {
@@ -262,6 +258,29 @@ func check(ctx context.Context, cfgPath string) error {
 		problems = append(problems, err)
 	} else {
 		fmt.Printf("clone_dir:      %s\n", a.cfg.CloneDir)
+	}
+	cs, err := chainSettings(a.cfg)
+	if err != nil {
+		return err
+	}
+	for _, t := range []struct{ name, file string }{{"index-cs", "bin/index-cs.dll"}, {"index-ts", "node_modules"}} {
+		if _, err := os.Stat(filepath.Join(cs.Indexer.Tools, t.name, t.file)); err != nil {
+			fmt.Printf("indexer:        %s NOT ready under %s, its files get the function-boundary cut\n", t.name, cs.Indexer.Tools)
+		} else {
+			fmt.Printf("indexer:        %s ready\n", t.name)
+		}
+	}
+	if cs.Indexer.Sandbox == chains.SandboxDocker {
+		dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := exec.CommandContext(dctx, "docker", "info").Run(); err != nil {
+			fmt.Printf("sandbox:        docker NOT reachable, no file is indexed\n")
+			problems = append(problems, errors.New("docker not reachable"))
+		} else {
+			fmt.Printf("sandbox:        docker\n")
+		}
+	} else {
+		fmt.Printf("sandbox:        none, indexers run directly\n")
 	}
 	return errors.Join(problems...)
 }
@@ -320,34 +339,6 @@ func showReviews(ctx context.Context, cfgPath string, args []string) error {
 		}
 		fmt.Println()
 	}
-	return nil
-}
-
-func showFacts(ctx context.Context, cfgPath string, args []string, log *slog.Logger) error {
-	fs := flag.NewFlagSet("facts", flag.ExitOnError)
-	units := fs.Bool("units", false, "also print the text of each deep-pass call")
-	fs.Parse(args)
-	if fs.NArg() != 1 {
-		return errors.New("usage: reviewdo facts [-units] owner/repo#N")
-	}
-	repoName, number, err := poller.ParseRef(fs.Arg(0))
-	if err != nil {
-		return err
-	}
-	a, err := setup(ctx, cfgPath)
-	if err != nil {
-		return err
-	}
-	pull, err := a.gh.Pull(ctx, repoName, number)
-	if err != nil {
-		return err
-	}
-	p := poller.New(a.cfg, a.gh, a.llm, &state.State{}, false, a.slug, log)
-	out, err := p.Facts(ctx, a.cfg.RepoFor(repoName), pull, *units)
-	if err != nil {
-		return err
-	}
-	fmt.Print(out)
 	return nil
 }
 
@@ -414,7 +405,11 @@ func reviewOne(ctx context.Context, cfgPath string, args []string, log *slog.Log
 	if err != nil {
 		return err
 	}
-	p := poller.New(a.cfg, a.gh, a.llm, &state.State{}, false, a.slug, log)
+	cs, err := chainSettings(a.cfg)
+	if err != nil {
+		return err
+	}
+	p := poller.New(a.cfg, a.gh, a.llm, &state.State{}, false, a.slug, cs, log)
 	p.DryRun = !*post
 	return p.Review(ctx, repo, pull, "")
 }
@@ -446,6 +441,28 @@ func defaultIndexer(sandbox string) (chains.Indexer, error) {
 		x.Packages = []string{filepath.Join(home, ".nuget", "packages")}
 	}
 	return x, nil
+}
+
+func chainSettings(cfg *config.Config) (poller.ChainSettings, error) {
+	c := cfg.Review.Chains
+	x, err := defaultIndexer(c.Sandbox)
+	if err != nil {
+		return poller.ChainSettings{}, err
+	}
+	if c.Tools != "" {
+		x.Tools = c.Tools
+	}
+	if c.Cache != "" {
+		x.Cache = c.Cache
+	}
+	if len(c.Packages) > 0 {
+		x.Packages = c.Packages
+	}
+	opt := chains.DefaultOptions()
+	if c.Cap != nil {
+		opt.Cap = *c.Cap
+	}
+	return poller.ChainSettings{Options: opt, Indexer: x}, nil
 }
 
 func dirExists(p string) bool {
